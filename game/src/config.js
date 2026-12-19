@@ -141,6 +141,18 @@ export const BADGES = [
   { id: 'hauler-centre', name: 'Heavy Centre', hint: 'Centre-zone landing in the Badai Hauler' },
   { id: 'squall-post', name: 'Squall Post', hint: 'Finish a mission in a squall or storm front' },
   { id: 'hangar', name: 'Full Hangar', hint: 'Fly all 3 hangar seaplanes' },
+  { id: 'race-podium', name: 'Race Podium', hint: 'Finish top 3 in the Rival Race' },
+  { id: 'race-win', name: 'Lantern Champion', hint: 'Win the Rival Race outright' },
+  { id: 'photo-finish', name: 'Photo Finish', hint: 'Win the Rival Race by under 5 seconds' },
+];
+
+// The rival pilots of the Lantern Cup air race: each flies a hangar seaplane
+// at their own pace (kt) with their own line through the rings. Sinta is the
+// one to beat; Bimo is steady; Rara is quick but wanders wide in the turns.
+export const RIVALS = [
+  { id: 'sinta', name: 'SINTA', planeId: 'layang', paceKt: 113, wobble: 0.35, color: '#ff6b9d' },
+  { id: 'bimo', name: 'BIMO', planeId: 'lampion', paceKt: 105, wobble: 0.6, color: '#ffd76a' },
+  { id: 'rara', name: 'RARA', planeId: 'badai', paceKt: 99, wobble: 1.0, color: '#c77dff' },
 ];
 
 // The hangar: three mail seaplanes with real trade-offs. topKt/stallKt set the
@@ -178,4 +190,5 @@ export const MODES = [
   { id: 'campaign', name: 'CAMPAIGN', blurb: '8 mail missions across the archipelago' },
   { id: 'free', name: 'FREE FLIGHT', blurb: 'No clock, no cargo — collect drifting lanterns' },
   { id: 'trial', name: 'TIME TRIAL', blurb: '10 lantern rings against your best time' },
+  { id: 'race', name: '🏁 RIVAL RACE', blurb: 'Lantern Cup: 10 rings vs Sinta, Bimo & Rara' },
 ];

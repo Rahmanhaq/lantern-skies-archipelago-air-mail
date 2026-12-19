@@ -2,10 +2,10 @@
 // whole missions through the real stepFlight() — no DOM, no rendering.
 // Run: node tests/flight-model.test.mjs
 import assert from 'node:assert';
-import { MISSIONS, BADGES, PLANES, planeUnlocked, runwayForIsland, islandById } from '../game/src/config.js';
+import { MISSIONS, BADGES, PLANES, MODES, RIVALS, planeUnlocked, runwayForIsland, islandById } from '../game/src/config.js';
 import {
   createFlight, stepFlight, currentObjective, objectiveAnchor,
-  headingDelta, clamp, DEG, groundHeightM, runwayUnder, weatherAt, badgesEarned,
+  headingDelta, clamp, DEG, groundHeightM, runwayUnder, weatherAt, badgesEarned, raceStandings,
 } from '../game/src/world.js';
 
 const DT = 1 / 30;
@@ -91,10 +91,12 @@ function fly(state, seconds, pilot = autopilot) {
   return events;
 }
 
-check('8 campaign missions, 18 badges, 3 hangar planes, every objective kind present', () => {
+check('8 campaign missions, 21 badges, 3 hangar planes, 4 modes, 3 rivals', () => {
   assert.equal(MISSIONS.length, 8);
-  assert.equal(BADGES.length, 18);
+  assert.equal(BADGES.length, 21);
   assert.equal(PLANES.length, 3);
+  assert.equal(MODES.length, 4);
+  assert.equal(RIVALS.length, 3);
   const kinds = new Set(MISSIONS.flatMap((m) => m.objectives.map((o) => o.kind)));
   assert.deepEqual([...kinds].sort(), ['land', 'photo', 'ring']);
 });
@@ -235,6 +237,39 @@ check('squall-post badge: finishing in bad weather counts', () => {
   assert.ok(badgesEarned(s, 1).includes('squall-post'));
   s.weatherAtComplete = 'clear';
   assert.ok(!badgesEarned(s, 1).includes('squall-post'));
+});
+
+check('RACE: rivals fly the course, standings order, autopilot finishes with a place', () => {
+  const s = createFlight('race', 0, 'layang');
+  assert.equal(s.rivals.length, 3);
+  assert.equal(s.objectives.length, 10);
+  const start = raceStandings(s);
+  assert.equal(start.length, 4);
+  assert.deepEqual(start.map((r) => r.place), [1, 2, 3, 4]);
+  const events = fly(s, 600);
+  assert.equal(s.status, 'complete', `status ${s.status}, rings ${s.ringsFlown}, place ${s.racePlace}`);
+  assert.equal(s.ringsFlown, 10);
+  assert.ok(s.racePlace >= 1 && s.racePlace <= 4, `place ${s.racePlace}`);
+  assert.ok(s.rivals.every((r) => r.ringIndex >= 6), `rivals progressed: ${s.rivals.map((r) => r.ringIndex)}`);
+  assert.ok(events.some((e) => e.type === 'rival-ring'), 'rival ring events fired');
+  const end = raceStandings(s);
+  assert.equal(end.find((r) => r.isPlayer).place, s.racePlace, 'standings agree with finish place');
+  if (s.racePlace <= 3) assert.ok(badgesEarned(s, 0).includes('race-podium'));
+  console.log(`   race: P${s.racePlace} in ${s.timeS.toFixed(0)}s, rivals rings ${s.rivals.map((r) => `${r.name}:${r.ringIndex}`).join(' ')}`);
+});
+
+check('RACE: a rival who finishes first beats a dawdling player; photo-finish badge', () => {
+  const s = createFlight('race');
+  // Player circles; rivals should still progress and Sinta should finish.
+  fly(s, 480, () => ({ roll: 0.85, pitch: 0.08, throttleDelta: 0, brake: false }));
+  assert.ok(s.rivals.some((r) => r.finished), `a rival finished: ${s.rivals.map((r) => `${r.name}:${r.ringIndex}`)}`);
+  assert.equal(s.status, 'timeout');
+  const t = createFlight('race');
+  t.status = 'complete'; t.racePlace = 1; t.raceMarginS = 3.2;
+  assert.ok(badgesEarned(t, 0).includes('race-win'));
+  assert.ok(badgesEarned(t, 0).includes('photo-finish'));
+  t.raceMarginS = 9;
+  assert.ok(!badgesEarned(t, 0).includes('photo-finish'));
 });
 
 console.log(`\n${passed} flight-model checks passed`);

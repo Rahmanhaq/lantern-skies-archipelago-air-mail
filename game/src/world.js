@@ -1,7 +1,7 @@
 // LANTERN SKIES flight model: one clear job — step the seaplane, the weather
 // and the mission objectives forward. Pure and DOM-free so the headless test
 // can fly whole missions with an autopilot (tests/flight-model.test.mjs).
-import { ISLANDS, RUNWAYS, MISSIONS, TRIAL_RINGS, STORM_CELLS, WORLD, WEATHER, WEATHER_ORDER, WEATHER_PHASE_S, islandById, runwayForIsland, planeById } from './config.js';
+import { ISLANDS, RUNWAYS, MISSIONS, TRIAL_RINGS, STORM_CELLS, RIVALS, WORLD, WEATHER, WEATHER_ORDER, WEATHER_PHASE_S, islandById, runwayForIsland, planeById } from './config.js';
 
 export const DEG = Math.PI / 180;
 export const KT_TO_MS = 0.514444;
@@ -71,7 +71,15 @@ export function createFlight(mode, missionIndex = 0, planeId = 'lampion') {
   const mission = mode === 'campaign' ? MISSIONS[clamp(missionIndex, 0, MISSIONS.length - 1)] : null;
   const start = mission ? mission.start : { x: 0, y: -1900, altM: 430, headingDeg: 14, speedKt: 98 };
   const objectives = mission ? mission.objectives.map((o) => ({ ...o, done: false, holdS: 0 }))
-    : mode === 'trial' ? TRIAL_RINGS.map((o) => ({ ...o, done: false, holdS: 0 })) : [];
+    : (mode === 'trial' || mode === 'race') ? TRIAL_RINGS.map((o) => ({ ...o, done: false, holdS: 0 })) : [];
+  // Rival Race: three AI pilots start abreast of the player and fly the same
+  // 10-ring Lantern Cup course. Each steers for its next ring at its own pace.
+  const rivals = mode === 'race' ? RIVALS.map((r, i) => ({
+    ...r, plane: planeById(r.planeId),
+    x: start.x + (i - 1) * 260, y: start.y - 120 + Math.abs(i - 1) * 60,
+    altM: start.altM + (i - 1) * 45, headingDeg: start.headingDeg,
+    speedKt: 92, rollDeg: 0, ringIndex: 0, finished: false, finishTimeS: null, seed: i * 2.39 + 1,
+  })) : [];
   return {
     mode, mission, missionIndex,
     x: start.x, y: start.y, altM: start.altM,
@@ -83,9 +91,9 @@ export function createFlight(mode, missionIndex = 0, planeId = 'lampion') {
     weatherStart: mission ? (mission.weather || 'breeze') : 'breeze',
     weather: weatherAt(mission ? (mission.weather || 'breeze') : 'breeze', 0),
     weatherAtComplete: null,
-    objectives, objectiveIndex: 0,
+    objectives, objectiveIndex: 0, rivals, racePlace: null, raceMarginS: null,
     lanterns: driftingLanterns(), lanternsCollected: 0,
-    timeS: 0, timeLimitS: mission ? mission.timeLimitS : 0,
+    timeS: 0, timeLimitS: mission ? mission.timeLimitS : mode === 'race' ? 480 : 0,
     score: 0, ringsFlown: 0, landings: 0, bestTouchdown: null,
     status: 'flying', // flying | landed | water | complete | crashed | timeout
     contactCooldownS: 0,
@@ -125,7 +133,73 @@ function completeMission(state, events, why) {
   state.weatherAtComplete = state.weather.kind;
   state.stars = awardStars(state);
   state.score += 500 + state.stars * 250 + Math.round(state.hull) * 2 + Math.round(state.fuel);
-  events.push({ type: 'complete', why, stars: state.stars });
+  if (state.mode === 'race') {
+    const ahead = state.rivals.filter((r) => r.finished && r.finishTimeS <= state.timeS);
+    state.racePlace = ahead.length + 1;
+    const nearest = state.rivals.filter((r) => r.finished)
+      .sort((a, b) => Math.abs(a.finishTimeS - state.timeS) - Math.abs(b.finishTimeS - state.timeS))[0];
+    state.raceMarginS = nearest ? Math.abs(nearest.finishTimeS - state.timeS) : null;
+    state.score += [1500, 900, 500, 200][state.racePlace - 1] || 0;
+    state.stars = state.racePlace === 1 ? 3 : state.racePlace <= 3 ? 2 : 1;
+  }
+  events.push({ type: 'complete', why, stars: state.stars, racePlace: state.racePlace });
+}
+
+// Live Lantern Cup standings: finished pilots by time, then everyone else by
+// course progress (rings flown, then distance to their next ring).
+export function raceStandings(state) {
+  const progress = (ringIndex, x, y, altM) => {
+    const ring = TRIAL_RINGS[ringIndex];
+    if (!ring) return 999;
+    return ringIndex - clamp(Math.hypot(x - ring.x, y - ring.y, altM - ring.altM) / 6000, 0, 0.98);
+  };
+  const rows = [
+    { id: 'you', name: 'YOU', color: '#ffffff', isPlayer: true,
+      ringIndex: state.objectiveIndex, finished: state.status === 'complete',
+      finishTimeS: state.status === 'complete' ? state.timeS : null,
+      progress: progress(state.objectiveIndex, state.x, state.y, state.altM) },
+    ...state.rivals.map((r) => ({ id: r.id, name: r.name, color: r.color, isPlayer: false,
+      ringIndex: r.ringIndex, finished: r.finished, finishTimeS: r.finishTimeS,
+      progress: progress(r.ringIndex, r.x, r.y, r.altM) })),
+  ];
+  rows.sort((a, b) => (a.finished && b.finished) ? a.finishTimeS - b.finishTimeS
+    : a.finished ? -1 : b.finished ? 1 : b.progress - a.progress);
+  rows.forEach((r, i) => { r.place = i + 1; });
+  return rows;
+}
+
+// AI rivals: steer for the next ring with a limited turn rate, hold the ring
+// altitude, breathe their pace with a seeded wobble so the order can change.
+function stepRivals(state, events, dt) {
+  for (const r of state.rivals) {
+    if (r.finished) { // victory lap: gentle circuit, still visible in the world
+      r.headingDeg = wrapDeg(r.headingDeg + 9 * dt);
+    } else {
+      const ring = TRIAL_RINGS[r.ringIndex];
+      if (!ring) { r.finished = true; r.finishTimeS = state.timeS; continue; }
+      const bearing = Math.atan2(ring.x - r.x, ring.y - r.y) / DEG;
+      const turn = clamp(headingDelta(r.headingDeg, bearing), -26 * dt, 26 * dt);
+      r.headingDeg = wrapDeg(r.headingDeg + turn);
+      r.rollDeg = clamp(headingDelta(r.headingDeg, bearing) * 1.4, -42, 42);
+      r.altM += clamp(ring.altM - r.altM, -9 * dt, 9 * dt);
+      const pace = r.paceKt * (1 + Math.sin(state.timeS * 0.11 + r.seed * 3) * 0.045 * r.wobble);
+      r.speedKt += (pace - r.speedKt) * Math.min(1, dt * 0.5);
+      if (Math.hypot(r.x - ring.x, r.y - ring.y, r.altM - ring.altM) < 210) {
+        r.ringIndex += 1;
+        events.push({ type: 'rival-ring', name: r.name, ring: r.ringIndex });
+        if (r.ringIndex >= TRIAL_RINGS.length) {
+          r.finished = true; r.finishTimeS = state.timeS;
+          state.message = `🏁 ${r.name} finished the Lantern Cup!`;
+          events.push({ type: 'rival-finish', name: r.name, timeS: state.timeS });
+        } else if (r.ringIndex === state.objectiveIndex + 1) {
+          state.message = `${r.name} threaded ring ${r.ringIndex} — chase them down!`;
+        }
+      }
+    }
+    const h = r.headingDeg * DEG;
+    r.x += Math.sin(h) * r.speedKt * KT_TO_MS * dt;
+    r.y += Math.cos(h) * r.speedKt * KT_TO_MS * dt;
+  }
 }
 
 function crash(state, events, why) {
@@ -230,6 +304,7 @@ function stepObjectives(state, events, dt) {
       state.message = `Lantern ring ${state.ringsFlown} — clean through!`;
       events.push({ type: 'ring', count: state.ringsFlown });
       if (!currentObjective(state) && state.mode === 'trial') completeMission(state, events, 'Time Trial course complete');
+      if (!currentObjective(state) && state.mode === 'race') completeMission(state, events, 'Lantern Cup finished');
     }
   } else if (o.kind === 'photo') {
     const isl = islandById(o.islandId);
@@ -370,6 +445,7 @@ export function stepFlight(state, input, dt) {
     }
   }
 
+  if (state.mode === 'race') stepRivals(state, events, dt);
   if (!onSurface) {
     stepObjectives(state, events, dt);
     if (state.status === 'flying') handleGroundContact(state, events, dt);
@@ -402,5 +478,9 @@ export function badgesEarned(state, campaignDone) {
   if (state.planeId === 'layang' && state.maxSpeedKt >= 150) got.push('swift-150');
   if (state.planeId === 'badai' && state.bestTouchdown === 'centre') got.push('hauler-centre');
   if (state.status === 'complete' && (state.weatherAtComplete === 'squall' || state.weatherAtComplete === 'storm')) got.push('squall-post');
+  if (state.mode === 'race' && state.status === 'complete' && state.racePlace <= 3) got.push('race-podium');
+  if (state.mode === 'race' && state.status === 'complete' && state.racePlace === 1) got.push('race-win');
+  if (state.mode === 'race' && state.status === 'complete' && state.racePlace === 1
+    && state.raceMarginS != null && state.raceMarginS < 5) got.push('photo-finish');
   return got;
 }

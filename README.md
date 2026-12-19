@@ -17,9 +17,12 @@ lighthouse, and splashing down on lantern-lit floating runways.
   before dark (timed), a lighthouse photo hold in an altitude band, precision
   splashdowns in the glowing centre zone, a volcano crosswind landing, storm
   cells that shake the hull, a night-market circuit and a festival final.
-- **3 modes**: Campaign, Free Flight (collect 26 drifting lanterns), and a
-  10-ring Time Trial against your best time. **18 badges**, star ratings,
-  saved progress between visits.
+- **4 modes**: Campaign, Free Flight (collect 26 drifting lanterns), a
+  10-ring Time Trial against your best time, and the **Rival Race** — the
+  Lantern Cup: the same 10 rings against three AI pilots (Sinta in the Swift,
+  steady Bimo, wide-turning Rara) with live standings on the HUD, name-tagged
+  rival seaplanes in the world and on the minimap, and podium/photo-finish
+  badges. **21 badges**, star ratings, saved progress between visits.
 - **Hangar of 3 seaplanes** with real trade-offs: the balanced Lampion, the
   fast fragile Layang Swift (182 kt, unlocks after 2 missions) and the slow
   tough Badai Hauler (hull 132, stall 45 kt, unlocks after 4) — each with its

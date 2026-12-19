@@ -27,7 +27,7 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 // LANTERN SKIES identity line, printed on every pack so the log names the game.
-const GAME_IDENTITY = 'LANTERN SKIES v2 — Archipelago Air Mail: 3-plane hangar, weather fronts, campaign map (best-flight-game-20261219-1200)';
+const GAME_IDENTITY = 'LANTERN SKIES v3 — Archipelago Air Mail: Rival Race Lantern Cup vs 3 AI pilots, 3-plane hangar, weather fronts, campaign map (best-flight-game-20261219-1200)';
 console.log(`Packing ${GAME_IDENTITY}: game/ + screenshots/ -> ${out}`);
 
 mkdirSync(out, { recursive: true });

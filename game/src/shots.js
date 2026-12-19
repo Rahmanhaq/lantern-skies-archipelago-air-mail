@@ -11,24 +11,32 @@ const DEMO_SAVE = {
 };
 
 function coverFlight() {
-  const s = createFlight('campaign', 0, 'layang');
-  // Banking gently toward the first lantern ring, Pasar Senja and its floating
-  // runway ahead, the volcano on the horizon: chase view, ring, runway, HUD.
+  // Mid Lantern Cup: banking after Sinta toward ring 3, Bimo alongside,
+  // Pasar Senja and its floating runway below, volcano on the horizon —
+  // chase view, rivals, standings, ring, runway and full HUD in one frame.
+  const s = createFlight('race', 0, 'layang');
   Object.assign(s, {
-    x: -120, y: -2350, altM: 438, headingDeg: 13, speedKt: 98,
-    pitchDeg: 4, rollDeg: -13, throttle: 0.68, vspeedMs: 3.4,
-    fuel: 78, hull: 71, score: 850, timeS: 74, lanternsCollected: 2,
-    weatherStart: 'squall', windKt: 14,
-    message: 'Squall line ahead — thread the ring, then splash down at Pelabuhan Lampion.',
+    x: 180, y: -1450, altM: 480, headingDeg: 34, speedKt: 121,
+    pitchDeg: 4, rollDeg: 16, throttle: 0.82, vspeedMs: 3.4,
+    fuel: 74, hull: 88, score: 1450, timeS: 96, lanternsCollected: 1,
+    objectiveIndex: 2, ringsFlown: 2,
+    weatherStart: 'breeze', windKt: 11,
+    message: 'SINTA threaded ring 3 — chase them down!',
     messageT: 99,
   });
-  s.weather = { kind: 'squall', next: 'storm', phaseFrac: 0.6, name: 'SQUALL LINE', icon: '🌧', gustKt: 10, rain: 0.65, fog: 0.3, turbulence: 0.55 };
+  s.objectives[0].done = true; s.objectives[1].done = true;
+  const [sinta, bimo, rara] = s.rivals;
+  Object.assign(sinta, { x: 1500, y: 220, altM: 610, headingDeg: 42, speedKt: 116, rollDeg: 18, ringIndex: 3 });
+  Object.assign(bimo, { x: 430, y: -480, altM: 445, headingDeg: 28, speedKt: 108, rollDeg: -12, ringIndex: 2 });
+  Object.assign(rara, { x: 920, y: -920, altM: 405, headingDeg: 36, speedKt: 101, rollDeg: 8, ringIndex: 1 });
+  s.weather = { kind: 'breeze', next: 'squall', phaseFrac: 0.6, name: 'SEA BREEZE', icon: '🍃', gustKt: 4, rain: 0, fog: 0.08, turbulence: 0.12 };
   return s;
 }
 
 export function stageShot(name) {
   if (name === 'title') {
-    return { state: coverFlight(), screen: SCREEN.TITLE, save: DEMO_SAVE, t: 12.4 };
+    const s = coverFlight(); s.rivals = []; s.messageT = 0; // clean backdrop behind the panels
+    return { state: s, screen: SCREEN.TITLE, save: DEMO_SAVE, t: 12.4 };
   }
   if (name === 'win') {
     const s = createFlight('campaign', 0);

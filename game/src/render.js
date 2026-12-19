@@ -3,7 +3,7 @@
 // Pseudo-3D projection (no library): world points are rotated into the
 // plane's forward/right frame and divided by distance, far objects first.
 import { ISLANDS, RUNWAYS, MISSIONS, BADGES, MODES, PLANES, WEATHER, STORM_CELLS, islandById, planeUnlocked } from './config.js';
-import { DEG, M_TO_FT, clamp, wrapDeg, headingDelta, compassName, currentObjective, objectiveAnchor, weatherAt } from './world.js';
+import { DEG, M_TO_FT, clamp, wrapDeg, headingDelta, compassName, currentObjective, objectiveAnchor, weatherAt, raceStandings } from './world.js';
 
 export const SCREEN = { TITLE: 'title', PLAY: 'play', PAUSED: 'paused', HELP: 'help', WIN: 'win', CRASH: 'crash' };
 
@@ -321,6 +321,69 @@ function drawBoatsAndLanterns(ctx, state, cam, t) {
   }
 }
 
+// Rival seaplanes in the world: same airframe language as the player's plane
+// (wing, floats, prop disc, nav lights) at projected scale, with a name tag
+// and live race position so the chase reads at a glance.
+function drawRivals(ctx, state, cam, t) {
+  if (!state.rivals?.length) return;
+  const standings = raceStandings(state);
+  const placeOf = Object.fromEntries(standings.map((r) => [r.id, r.place]));
+  const sorted = [...state.rivals].sort((a, b) =>
+    Math.hypot(state.x - b.x, state.y - b.y) - Math.hypot(state.x - a.x, state.y - a.y));
+  for (const r of sorted) {
+    const p = cam.project(r.x, r.y, r.altM);
+    if (!p || p.fwd > 6500) continue;
+    const s = clamp(p.scale * 7, 0.12, 1.35); // projected wingspan, capped so a close rival never swallows the frame
+    const pal = r.plane.palette;
+    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate((r.rollDeg || 0) * DEG * 0.8); ctx.scale(s, s);
+    for (const side of [-1, 1]) { // floats
+      roundRect(ctx, side * 26 - 6, 16, 12, 30, 5);
+      ctx.fillStyle = pal.float[1]; ctx.fill();
+      ctx.strokeStyle = 'rgba(40,16,12,0.6)'; ctx.lineWidth = 1.6; ctx.stroke();
+    }
+    ctx.beginPath(); // fuselage
+    ctx.moveTo(-13, 34); ctx.quadraticCurveTo(-19, -6, -12, -34);
+    ctx.quadraticCurveTo(0, -48, 12, -34); ctx.quadraticCurveTo(19, -6, 13, 34);
+    ctx.quadraticCurveTo(0, 40, -13, 34); ctx.closePath();
+    ctx.fillStyle = pal.body[1]; ctx.fill(); ctx.strokeStyle = 'rgba(40,16,12,0.65)'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(0, -18, 9, 14, 0, 0, 6.29); // canopy
+    ctx.fillStyle = '#3d8fa8'; ctx.fill();
+    ctx.beginPath(); // wing with lantern stripes
+    ctx.moveTo(-72, -8); ctx.quadraticCurveTo(0, -22, 72, -8);
+    ctx.quadraticCurveTo(0, 2, -72, -8); ctx.closePath();
+    ctx.fillStyle = pal.wing[1]; ctx.fill(); ctx.stroke();
+    for (let i = -3; i <= 3; i += 1) {
+      if (!i) continue;
+      ctx.beginPath(); ctx.ellipse(i * 19, -11 + Math.abs(i), 4.5, 5.5, 0, 0, 6.29);
+      ctx.fillStyle = i % 2 ? '#ff6b9d' : '#7ae0d3'; ctx.fill();
+    }
+    ctx.beginPath(); // tail
+    ctx.moveTo(-34, 36); ctx.quadraticCurveTo(0, 28, 34, 36); ctx.lineTo(28, 44);
+    ctx.quadraticCurveTo(0, 38, -28, 44); ctx.closePath();
+    ctx.fillStyle = pal.tail; ctx.fill();
+    ctx.save(); ctx.translate(0, -46); // prop disc
+    ctx.beginPath(); ctx.ellipse(0, 0, 26, 6, 0, 0, 6.29);
+    ctx.fillStyle = 'rgba(40,30,40,0.35)'; ctx.fill();
+    const pa = t * 40 + r.seed;
+    ctx.strokeStyle = 'rgba(50,36,30,0.9)'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-Math.cos(pa) * 24, -Math.sin(pa) * 5);
+    ctx.lineTo(Math.cos(pa) * 24, Math.sin(pa) * 5); ctx.stroke();
+    ctx.restore();
+    for (const [x, color] of [[-72, '#ff4040'], [72, '#38e07a']]) { // nav lights
+      ctx.save(); ctx.shadowColor = color; ctx.shadowBlur = 12;
+      ctx.beginPath(); ctx.arc(x, -8, 4, 0, 6.29); ctx.fillStyle = color; ctx.fill(); ctx.restore();
+    }
+    ctx.restore();
+    // name tag + live position, readable even when the plane is small
+    const tag = `P${placeOf[r.id]} · ${r.name}${r.finished ? ' 🏁' : ` · ring ${Math.min(r.ringIndex + 1, 10)}/10`}`;
+    const w = Math.max(86, tag.length * 7.4);
+    panel(ctx, p.x - w / 2, p.y - 46 * s - 34, w, 26, 13);
+    ctx.beginPath(); ctx.arc(p.x - w / 2 + 14, p.y - 46 * s - 21, 5.5, 0, 6.29);
+    ctx.fillStyle = r.color; ctx.fill();
+    text(ctx, tag, p.x + 7, p.y - 46 * s - 21, 14.5, '#ffffff', 'center');
+  }
+}
+
 // ---------- the seaplane, big in the chase frame ----------
 function drawSeaplane(ctx, state, W, H, t) {
   const pal = state.plane.palette, span = state.plane.wingSpan;
@@ -566,6 +629,12 @@ function drawMinimap(ctx, state, x, y, size) {
     ctx.beginPath(); ctx.arc(ax, ay, 8, 0, 6.29); ctx.stroke();
     text(ctx, '◎', ax, ay, 15, '#ff6b9d', 'center');
   }
+  for (const r of state.rivals || []) {
+    const [rx2, ry2] = map(r.x, r.y);
+    ctx.beginPath(); ctx.arc(rx2, ry2, 5.5, 0, 6.29);
+    ctx.fillStyle = r.color; ctx.fill();
+    ctx.strokeStyle = '#fff3d6'; ctx.lineWidth = 1.6; ctx.stroke();
+  }
   const [px, py] = map(state.x, state.y);
   ctx.save(); ctx.translate(px, py); ctx.rotate(state.headingDeg * DEG);
   ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(7, 8); ctx.lineTo(0, 4); ctx.lineTo(-7, 8); ctx.closePath();
@@ -585,7 +654,8 @@ function drawHud(ctx, state, W, H, t, save) {
   const anchor = objectiveAnchor(state);
   panel(ctx, 14, 14, 352, 118, 14);
   const title = state.mode === 'campaign' ? state.mission.title
-    : state.mode === 'trial' ? 'TIME TRIAL · LANTERN COURSE' : 'FREE FLIGHT · ARCHIPELAGO';
+    : state.mode === 'trial' ? 'TIME TRIAL · LANTERN COURSE'
+    : state.mode === 'race' ? '🏁 RIVAL RACE · LANTERN CUP' : 'FREE FLIGHT · ARCHIPELAGO';
   text(ctx, `🏮 ${title}`, 28, 38, 19, GOLD, 'left');
   let objectiveLine = state.status === 'complete' ? 'Delivery complete — the lanterns are lit.' : 'Explore the archipelago — land anywhere to refuel.';
   if (o?.kind === 'ring') objectiveLine = `Fly through lantern ring ${state.objectiveIndex + 1} of ${state.objectives.length}`;
@@ -615,8 +685,23 @@ function drawHud(ctx, state, W, H, t, save) {
   text(ctx, `✈ ${state.plane.name} · next: ${WEATHER[state.weather.next].icon} ${WEATHER[state.weather.next].name} · 🏮×${state.lanternsCollected}`,
     W - 28, 110, 13.5, 'rgba(122,224,211,0.95)', 'right', 600);
   drawMinimap(ctx, state, W - 196, 158, 182);
+  // Lantern Cup live standings, under the mission card
+  if (state.mode === 'race') {
+    const rows = raceStandings(state);
+    panel(ctx, 14, 142, 252, 38 + rows.length * 31, 14);
+    text(ctx, '🏁 LANTERN CUP STANDINGS', 28, 164, 15.5, GOLD, 'left');
+    rows.forEach((r, i) => {
+      const y = 192 + i * 31;
+      if (r.isPlayer) { roundRect(ctx, 20, y - 13, 240, 26, 8); ctx.fillStyle = 'rgba(255,183,71,0.30)'; ctx.fill(); }
+      ctx.beginPath(); ctx.arc(36, y, 6, 0, 6.29); ctx.fillStyle = r.color; ctx.fill();
+      text(ctx, `P${r.place} ${r.name}`, 50, y, 16.5, r.isPlayer ? '#ffffff' : INK, 'left');
+      text(ctx, r.finished ? `🏁 ${fmtTime(r.finishTimeS)}` : `ring ${Math.min(r.ringIndex + 1, 10)}/10`,
+        252, y, 15, r.finished ? GOLD : 'rgba(255,243,214,0.85)', 'right', 600);
+    });
+  }
   // speed + altitude tapes
-  drawTape(ctx, 14, 210, 104, 250, 'SPD', state.speedKt, 'KNOTS', 20, state.stall ? '#ff4040' : GOLD);
+  drawTape(ctx, 14, state.mode === 'race' ? 318 : 210, 104, state.mode === 'race' ? 196 : 250,
+    'SPD', state.speedKt, 'KNOTS', 20, state.stall ? '#ff4040' : GOLD);
   drawTape(ctx, W - 118, 352, 104, 250, 'ALT', state.altM * M_TO_FT, 'FEET', 500, GOLD);
   // vertical speed + throttle readout near the tapes
   const vsFpm = Math.round(state.vspeedMs * 196.85 / 50) * 50;
@@ -694,6 +779,7 @@ export function drawScene(ctx, state, W, H, t) {
   });
   items.sort((a, b) => b.d - a.d).forEach((it) => it.draw());
   drawBoatsAndLanterns(ctx, state, cam, t);
+  drawRivals(ctx, state, cam, t);
   ctx.restore();
   drawSeaplane(ctx, state, W, H, t);
   drawWeatherOverlay(ctx, state, W, H, t);
@@ -704,8 +790,8 @@ export function layoutButtons(screen, W, H, save) {
   const buttons = [];
   if (screen === SCREEN.TITLE) {
     const done = Object.keys(save?.stars || {}).length;
-    MODES.forEach((m, i) => buttons.push({ id: `mode:${m.id}`, x: 48, y: 228 + i * 62, w: 360, h: 54, label: m.name, blurb: m.blurb }));
-    PLANES.forEach((pl, i) => buttons.push({ id: `plane:${pl.id}`, x: 48, y: 446 + i * 70, w: 360, h: 62,
+    MODES.forEach((m, i) => buttons.push({ id: `mode:${m.id}`, x: 48, y: 222 + i * 50, w: 360, h: 44, label: m.name, blurb: m.blurb }));
+    PLANES.forEach((pl, i) => buttons.push({ id: `plane:${pl.id}`, x: 48, y: 452 + i * 58, w: 360, h: 52,
       label: `✈ ${pl.name}`, blurb: `${pl.topKt}kt · stall ${pl.stallKt} · hull ${pl.hull} · ${pl.tag}`,
       locked: !planeUnlocked(pl, done), lockNote: `finish ${pl.unlockAfter} missions`,
       selected: (save?.plane || 'lampion') === pl.id, swatch: pl.palette.body[1] }));
@@ -731,9 +817,9 @@ function drawButtons(ctx, buttons, hoverId) {
     ctx.fillStyle = b.locked ? 'rgba(30,40,52,0.78)' : b.selected ? 'rgba(122,80,20,0.94)' : hoverId === b.id ? 'rgba(255,150,70,0.92)' : 'rgba(8,44,60,0.88)';
     ctx.fill();
     ctx.strokeStyle = b.locked ? 'rgba(255,243,214,0.25)' : GOLD; ctx.lineWidth = 2.2; ctx.stroke();
-    text(ctx, b.locked ? `🔒 ${b.label}` : b.label, b.x + 20, b.y + (b.blurb ? 18 : b.h / 2), 17.5,
+    text(ctx, b.locked ? `🔒 ${b.label}` : b.label, b.x + 20, b.y + (b.blurb ? (b.h < 50 ? 15 : 18) : b.h / 2), b.h < 50 ? 16 : 17.5,
       b.locked ? 'rgba(255,243,214,0.45)' : '#ffffff', 'left');
-    if (b.blurb) text(ctx, b.locked && b.lockNote ? `🔒 unlock: ${b.lockNote} · ${b.blurb}` : b.blurb, b.x + 20, b.y + b.h - 15, 13.5, 'rgba(255,243,214,0.82)', 'left', 600);
+    if (b.blurb) text(ctx, b.locked && b.lockNote ? `🔒 unlock: ${b.lockNote} · ${b.blurb}` : b.blurb, b.x + 20, b.y + b.h - (b.h < 50 ? 11 : 15), b.h < 50 ? 12 : 13.5, 'rgba(255,243,214,0.82)', 'left', 600);
     if (b.swatch) { ctx.beginPath(); ctx.arc(b.x + b.w - 26, b.y + 20, 11, 0, 6.29); ctx.fillStyle = b.swatch; ctx.fill(); ctx.strokeStyle = '#fff3d6'; ctx.lineWidth = 2; ctx.stroke(); }
     if (b.selected) text(ctx, '✓ FLYING', b.x + b.w - 52, b.y + 20, 14, GOLD, 'right');
     if (b.stars) text(ctx, '★'.repeat(b.stars) + '☆'.repeat(3 - b.stars), b.x + b.w - 18, b.y + 21, 18, GOLD, 'right');
@@ -797,13 +883,13 @@ function drawTitle(ctx, state, W, H, t, save, hoverId) {
   text(ctx, 'Choose a mode, pick your seaplane in the hangar, then fly the mail — watch fuel, hull, wind and stall.',
     W / 2, 164, 18.5, INK, 'center', 600);
   text(ctx, 'CHOOSE A MODE', 48, 204, 19, AMBER, 'left');
-  text(ctx, '🛩 HANGAR — PICK YOUR SEAPLANE', 48, 422, 19, AMBER, 'left');
+  text(ctx, '🛩 HANGAR — PICK YOUR SEAPLANE', 48, 434, 19, AMBER, 'left');
   text(ctx, 'CAMPAIGN MISSIONS — 8 DELIVERIES', 432, 204, 19, AMBER, 'left');
   drawButtons(ctx, layoutButtons(SCREEN.TITLE, W, H, save), hoverId);
   drawCampaignMap(ctx, 432, 486, 800, 170, save);
   text(ctx, '←→/A D bank & turn · ↑↓ pitch · SHIFT/CTRL throttle · SPACE brake · mouse steers · P pause · H help · M mute',
     W / 2, 684, 17, '#ffffff', 'center', 600);
-  text(ctx, 'Enter = start selected mission · 1/2/3 = mode · Q/E = hangar plane',
+  text(ctx, 'Enter = start selected mission · 1/2/3/4 = mode (4 = Rival Race) · Q/E = hangar plane',
     W / 2, 712, 15, 'rgba(255,243,214,0.85)', 'center', 600);
 }
 
@@ -812,9 +898,13 @@ function drawEndPanel(ctx, state, W, H, won, hoverId) {
   ctx.fillRect(0, 0, W, H);
   panel(ctx, W / 2 - 430, 120, 860, 400, 22);
   if (won) {
-    text(ctx, '🏮 DELIVERY COMPLETE! 🏮', W / 2, 182, 46, GOLD, 'center');
+    text(ctx, state.mode === 'race'
+      ? (state.racePlace === 1 ? '🏆 LANTERN CUP CHAMPION!' : `🏁 LANTERN CUP — P${state.racePlace} OF 4`)
+      : '🏮 DELIVERY COMPLETE! 🏮', W / 2, 182, 46, GOLD, 'center');
     text(ctx, '★'.repeat(state.stars) + '☆'.repeat(3 - state.stars), W / 2, 238, 52, GOLD, 'center');
     const what = state.mode === 'campaign' ? `${state.mission.title} — ${state.mission.cargo}, delivered.`
+      : state.mode === 'race' ? raceStandings(state)
+          .map((r) => `P${r.place} ${r.name}${r.finished ? ` ${fmtTime(r.finishTimeS)}` : ''}`).join(' · ')
       : state.mode === 'trial' ? `Lantern course flown in ${fmtTime(state.timeS)}.` : 'Free flight complete.';
     text(ctx, what, W / 2, 288, 21, '#ffffff', 'center', 600);
   } else {
@@ -859,10 +949,12 @@ function drawHelp(ctx, W, H) {
     ['', 'Badai Hauler (slow, tough). Stats change the flight.'],
     ['WEATHER', 'Fronts roll in: breeze, squall, storm — gusts, rain,'],
     ['', 'lightning and turbulence. The HUD forecasts the next.'],
+    ['RIVAL RACE', 'Mode 4: 10 rings vs Sinta, Bimo & Rara. Live'],
+    ['', 'standings on the HUD — first through ring 10 wins.'],
   ];
   lines.forEach(([k, v], i) => {
-    text(ctx, k, W / 2 - 420, 176 + i * 38, 19, GOLD, 'left');
-    text(ctx, v, W / 2 - 130, 176 + i * 38, 19, INK, 'left', 600);
+    text(ctx, k, W / 2 - 420, 168 + i * 34, 18, GOLD, 'left');
+    text(ctx, v, W / 2 - 130, 168 + i * 34, 18, INK, 'left', 600);
   });
   text(ctx, 'Press H or click anywhere to return', W / 2, 652, 17, '#7ae0d3', 'center', 600);
 }
