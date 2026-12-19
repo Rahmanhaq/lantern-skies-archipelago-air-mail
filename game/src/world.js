@@ -1,0 +1,374 @@
+// LANTERN SKIES flight model: one clear job — step the seaplane, the weather
+// and the mission objectives forward. Pure and DOM-free so the headless test
+// can fly whole missions with an autopilot (tests/flight-model.test.mjs).
+import { ISLANDS, RUNWAYS, MISSIONS, TRIAL_RINGS, STORM_CELLS, WORLD, islandById, runwayForIsland } from './config.js';
+
+export const DEG = Math.PI / 180;
+export const KT_TO_MS = 0.514444;
+export const M_TO_FT = 3.28084;
+
+export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+export const wrapDeg = (d) => ((d % 360) + 360) % 360;
+// Signed smallest turn from heading a to heading b, in degrees (-180..180).
+export const headingDelta = (a, b) => ((b - a + 540) % 360) - 180;
+export const compassName = (deg) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(wrapDeg(deg) / 45) % 8];
+
+// Deterministic drifting lanterns for Free Flight (and decoration elsewhere).
+export function driftingLanterns(seed = 7) {
+  const out = [];
+  let s = seed * 2654435761 >>> 0;
+  const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+  for (let i = 0; i < 26; i += 1) {
+    const a = rnd() * Math.PI * 2, r = 700 + rnd() * 4600;
+    out.push({ x: Math.cos(a) * r, y: Math.sin(a) * r + 700, altM: 260 + rnd() * 620, taken: false, phase: rnd() * 6.28 });
+  }
+  return out;
+}
+
+// Height of the terrain under a point: smooth island cones, sea elsewhere.
+export function groundHeightM(x, y) {
+  let h = 0;
+  for (const isl of ISLANDS) {
+    const d = Math.hypot(x - isl.x, y - isl.y);
+    if (d < isl.radiusM) {
+      const t = 1 - d / isl.radiusM;
+      h = Math.max(h, isl.peakM * t * t * (3 - 2 * t));
+    }
+  }
+  return h;
+}
+
+// Local runway coordinates: along = metres from centre toward headingDeg,
+// across = metres right of centreline. null when far from every runway.
+export function runwayLocal(runway, x, y) {
+  const h = runway.headingDeg * DEG;
+  const fx = Math.sin(h), fy = Math.cos(h), rx = Math.cos(h), ry = -Math.sin(h);
+  const dx = x - runway.x, dy = y - runway.y;
+  return { along: dx * fx + dy * fy, across: dx * rx + dy * ry };
+}
+export function runwayUnder(x, y) {
+  for (const rw of RUNWAYS) {
+    const loc = runwayLocal(rw, x, y);
+    if (Math.abs(loc.along) <= rw.lengthM / 2 && Math.abs(loc.across) <= rw.widthM / 2) return { runway: rw, ...loc };
+  }
+  return null;
+}
+
+export function createFlight(mode, missionIndex = 0) {
+  const mission = mode === 'campaign' ? MISSIONS[clamp(missionIndex, 0, MISSIONS.length - 1)] : null;
+  const start = mission ? mission.start : { x: 0, y: -1900, altM: 430, headingDeg: 14, speedKt: 98 };
+  const objectives = mission ? mission.objectives.map((o) => ({ ...o, done: false, holdS: 0 }))
+    : mode === 'trial' ? TRIAL_RINGS.map((o) => ({ ...o, done: false, holdS: 0 })) : [];
+  return {
+    mode, mission, missionIndex,
+    x: start.x, y: start.y, altM: start.altM,
+    headingDeg: start.headingDeg, speedKt: start.speedKt,
+    pitchDeg: 2, rollDeg: 0, throttle: 0.62, vspeedMs: 0,
+    fuel: WORLD.startFuel, hull: WORLD.startHull,
+    windKt: mission ? mission.windKt : 7, windFromDeg: mission ? mission.windFromDeg : 240,
+    objectives, objectiveIndex: 0,
+    lanterns: driftingLanterns(), lanternsCollected: 0,
+    timeS: 0, timeLimitS: mission ? mission.timeLimitS : 0,
+    score: 0, ringsFlown: 0, landings: 0, bestTouchdown: null,
+    status: 'flying', // flying | landed | water | complete | crashed | timeout
+    contactCooldownS: 0,
+    landedRunway: null, stall: false, wasStalled: false, inStorm: 0,
+    message: '', messageT: 0, touchdown: null, stars: 0,
+    distanceM: 0, maxAltM: start.altM, maxSpeedKt: start.speedKt,
+  };
+}
+
+export function currentObjective(state) {
+  return state.objectives[state.objectiveIndex] || null;
+}
+
+// Where the HUD arrow points, and how far: the objective's world anchor.
+export function objectiveAnchor(state) {
+  const o = currentObjective(state);
+  if (!o) return null;
+  if (o.kind === 'ring') return { x: o.x, y: o.y, altM: o.altM, label: 'LANTERN RING' };
+  if (o.kind === 'land') {
+    const rw = runwayForIsland(o.islandId);
+    return { x: rw.x, y: rw.y, altM: 0, label: `LAND · ${rw.name}` };
+  }
+  const isl = islandById(o.islandId);
+  return { x: isl.x, y: isl.y, altM: (o.altMinM + o.altMaxM) / 2, label: `PHOTO · ${isl.name}` };
+}
+
+function awardStars(state) {
+  let stars = 1;
+  if (state.hull >= 80) stars += 1;
+  const par = state.timeLimitS > 0 ? state.timeLimitS : 240;
+  if (state.timeS <= par * 0.75 && state.fuel >= 25) stars += 1;
+  return stars;
+}
+
+function completeMission(state, events, why) {
+  state.status = 'complete';
+  state.stars = awardStars(state);
+  state.score += 500 + state.stars * 250 + Math.round(state.hull) * 2 + Math.round(state.fuel);
+  events.push({ type: 'complete', why, stars: state.stars });
+}
+
+function crash(state, events, why) {
+  state.status = 'crashed';
+  state.hull = Math.max(0, state.hull);
+  state.message = why;
+  events.push({ type: 'crash', why });
+}
+
+// Touchdown judgement shared by runway, water and terrain contact.
+export function judgeTouchdown(state, surface) {
+  const gentle = state.vspeedMs > -5.0;
+  const slow = state.speedKt <= 112;
+  const level = Math.abs(state.rollDeg) <= 30;
+  return { gentle, slow, level, ok: gentle && slow && level, surface,
+    sinkMs: state.vspeedMs, speedKt: state.speedKt };
+}
+
+function handleGroundContact(state, events, dt) {
+  const under = runwayUnder(state.x, state.y);
+  const ground = groundHeightM(state.x, state.y);
+  if (state.altM > Math.max(ground, 0) + 1.5) return;
+  const touch = judgeTouchdown(state, under ? 'runway' : ground > 12 ? 'terrain' : 'water');
+  state.touchdown = touch;
+  // One damaging contact per bounce: the airframe rebounds clear before the
+  // next judgement, so a porpoising arrival cannot drain the hull per frame.
+  if (state.contactCooldownS > 0) {
+    state.altM = Math.max(state.altM, ground + 28);
+    state.vspeedMs = Math.max(state.vspeedMs, 3.5);
+    return;
+  }
+
+  if (under && state.altM <= 3) {
+    const align = Math.min(Math.abs(headingDelta(state.headingDeg, under.runway.headingDeg)),
+      Math.abs(headingDelta(state.headingDeg, under.runway.headingDeg + 180)));
+    if (!touch.ok || align > 40) {
+      state.hull -= touch.gentle ? 34 : 68; state.contactCooldownS = 2.5;
+      state.message = align > 40 ? 'Touched down across the floats!' : 'Hard arrival on the floats!';
+      events.push({ type: 'hard-landing', runway: under.runway.name });
+      if (state.hull <= 0) return crash(state, events, 'The floats folded on touchdown.');
+      state.altM = 30; state.vspeedMs = 4; state.pitchDeg = 8; // bounce back into the air
+      return;
+    }
+    // A real landing: roll out on the floats, refuel and repair, maybe finish.
+    state.status = 'landed';
+    state.landedRunway = under.runway;
+    state.altM = 0; state.vspeedMs = 0; state.pitchDeg = 0;
+    state.landings += 1;
+    const centre = Math.abs(under.along) <= under.runway.lengthM * 0.22 && Math.abs(under.across) <= under.runway.widthM * 0.3;
+    touch.centreZone = centre;
+    state.bestTouchdown = centre ? 'centre' : (state.bestTouchdown || 'runway');
+    state.score += centre ? 300 : 150;
+    events.push({ type: 'landed', runway: under.runway.name, islandId: under.runway.islandId, centre, fuel: state.fuel });
+    const o = currentObjective(state);
+    if (o && o.kind === 'land' && o.islandId === under.runway.islandId) {
+      if (o.precision && !centre) {
+        state.message = 'Down safe — but outside the glowing centre zone. Take off and try again.';
+        events.push({ type: 'precision-miss' });
+      } else {
+        o.done = true; state.objectiveIndex += 1;
+        if (!currentObjective(state)) completeMission(state, events, `Delivered to ${under.runway.name}`);
+      }
+    } else {
+      state.message = `Down at ${under.runway.name}. Refuelling — throttle up and pitch to depart.`;
+    }
+    return;
+  }
+
+  if (ground > 12 && state.altM <= ground + 1.5) {
+    state.hull -= touch.ok ? 26 : 80; state.contactCooldownS = 2.5;
+    events.push({ type: 'terrain-strike' });
+    if (state.hull <= 0 || !touch.gentle) return crash(state, events, 'You flew into the island slope.');
+    state.altM = ground + 30; state.vspeedMs = 4; state.message = 'Scraped the hillside!';
+    return;
+  }
+
+  if (state.altM <= 1.5) { // open water: a seaplane may splash down and depart again
+    if (!touch.ok) {
+      state.hull -= 55; state.contactCooldownS = 2.5;
+      events.push({ type: 'hard-splash' });
+      if (state.hull <= 0) return crash(state, events, 'The hull broke up on the water.');
+      state.altM = 30; state.vspeedMs = 4; state.pitchDeg = 8; state.message = 'That splash nearly tore a float off!';
+      return;
+    }
+    state.status = 'water';
+    state.altM = 0; state.vspeedMs = 0; state.pitchDeg = 0;
+    state.message = 'Splashdown. Throttle up, pitch at 70 kt to fly again.';
+    events.push({ type: 'splashdown' });
+  }
+}
+
+function stepObjectives(state, events, dt) {
+  const o = currentObjective(state);
+  if (!o) {
+    if (state.mode === 'trial' && state.status === 'flying') completeMission(state, events, 'Time Trial course complete');
+    return;
+  }
+  if (o.kind === 'ring') {
+    const d = Math.hypot(state.x - o.x, state.y - o.y, state.altM - o.altM);
+    if (d <= o.radiusM) {
+      o.done = true; state.objectiveIndex += 1; state.ringsFlown += 1; state.score += 200;
+      state.message = `Lantern ring ${state.ringsFlown} — clean through!`;
+      events.push({ type: 'ring', count: state.ringsFlown });
+      if (!currentObjective(state) && state.mode === 'trial') completeMission(state, events, 'Time Trial course complete');
+    }
+  } else if (o.kind === 'photo') {
+    const isl = islandById(o.islandId);
+    const d = Math.hypot(state.x - isl.x, state.y - isl.y);
+    const inBand = state.altM >= o.altMinM && state.altM <= o.altMaxM;
+    if (d <= o.rangeM && inBand) {
+      o.holdS += dt;
+      state.message = `Photo hold… ${Math.min(o.holdS, 3).toFixed(1)} / 3.0 s — stay in the band!`;
+      if (o.holdS >= 3) {
+        o.done = true; state.objectiveIndex += 1; state.score += 350;
+        state.message = `Photo of ${isl.name} in the can!`;
+        events.push({ type: 'photo', island: isl.name });
+      }
+    } else if (o.holdS > 0) {
+      o.holdS = Math.max(0, o.holdS - dt * 0.7);
+    }
+  }
+  // 'land' objectives resolve in handleGroundContact, where touchdown quality is known.
+}
+
+// input: { pitch: -1..1 (positive climbs), roll: -1..1 (positive banks right),
+//          throttleDelta: -1..1 per second, brake: boolean }
+export function stepFlight(state, input, dt) {
+  const events = [];
+  if (state.status === 'complete' || state.status === 'crashed' || state.status === 'timeout') return events;
+  dt = clamp(dt, 0, 0.05);
+  state.timeS += dt;
+  if (state.contactCooldownS > 0) state.contactCooldownS -= dt;
+  if (state.messageT > 0) state.messageT -= dt;
+
+  state.throttle = clamp(state.throttle + (input.throttleDelta || 0) * dt * 0.55, 0, 1);
+  const onSurface = state.status === 'landed' || state.status === 'water';
+
+  // --- attitude: roll banks into a turn, pitch trades speed for height ---
+  const rollTarget = onSurface ? 0 : clamp(input.roll || 0, -1, 1) * 52;
+  state.rollDeg += (rollTarget - state.rollDeg) * Math.min(1, dt * 3.2);
+  const pitchTarget = onSurface ? (state.speedKt > 62 ? clamp(input.pitch || 0, -1, 1) * 14 : 0)
+    : clamp(input.pitch || 0, -1, 1) * 24;
+  state.pitchDeg += (pitchTarget - state.pitchDeg) * Math.min(1, dt * 2.4);
+
+  // --- speed: throttle sets it, climbing bleeds it, diving gains it ---
+  const engineKt = state.fuel > 0 ? 34 + state.throttle * 122 : 34;
+  const targetKt = onSurface ? state.throttle * 128 : engineKt - state.pitchDeg * 1.05;
+  const accel = onSurface ? 0.55 : 0.42;
+  state.speedKt += (clamp(targetKt, 0, WORLD.maxSpeedKt) - state.speedKt) * Math.min(1, dt * accel * 2.2);
+  if (input.brake) state.speedKt = Math.max(0, state.speedKt - 26 * dt);
+  if (onSurface && state.throttle < 0.08) state.speedKt = Math.max(0, state.speedKt - 9 * dt);
+
+  // --- stall: too slow, the nose drops and the sea comes up ---
+  const wasStall = state.stall;
+  state.stall = !onSurface && state.speedKt < WORLD.stallSpeedKt;
+  if (state.stall) {
+    state.wasStalled = true;
+    state.pitchDeg -= 16 * dt;
+    if (!wasStall) events.push({ type: 'stall' });
+  } else if (state.wasStalled && state.speedKt > WORLD.stallSpeedKt + 14) {
+    state.wasStalled = false;
+    events.push({ type: 'stall-recovered' });
+    state.message = 'Stall recovered — nose down, speed back.';
+  }
+
+  // --- turn, climb, move (wind pushes the ground track, not the nose) ---
+  if (!onSurface) {
+    const turnRate = state.rollDeg * 0.52 * clamp(88 / Math.max(45, state.speedKt), 0.55, 1.5);
+    state.headingDeg = wrapDeg(state.headingDeg + turnRate * dt);
+    const liftSink = state.stall ? -7.5 : 0;
+    state.vspeedMs = Math.sin(state.pitchDeg * DEG) * state.speedKt * KT_TO_MS * 0.92 + liftSink;
+    state.altM = clamp(state.altM + state.vspeedMs * dt, 0, WORLD.ceilingM);
+  } else {
+    state.vspeedMs = 0;
+    if (state.speedKt > 66 && state.pitchDeg > 5) { // rotate and lift off
+      state.status = 'flying';
+      state.altM = 4; state.vspeedMs = 2.5;
+      state.message = 'Airborne again.';
+      events.push({ type: 'takeoff' });
+    }
+  }
+
+  const h = state.headingDeg * DEG;
+  const windH = (state.windFromDeg + 180) * DEG; // wind blows toward from+180
+  const windMs = onSurface ? 0 : state.windKt * KT_TO_MS;
+  const vx = Math.sin(h) * state.speedKt * KT_TO_MS + Math.sin(windH) * windMs;
+  const vy = Math.cos(h) * state.speedKt * KT_TO_MS + Math.cos(windH) * windMs;
+  state.x += vx * dt; state.y += vy * dt;
+  state.distanceM += Math.hypot(vx, vy) * dt;
+  state.maxAltM = Math.max(state.maxAltM, state.altM);
+  state.maxSpeedKt = Math.max(state.maxSpeedKt, state.speedKt);
+
+  // Soft world edge: a gentle headwind home rather than an invisible wall.
+  const range = Math.hypot(state.x, state.y - 700);
+  if (range > WORLD.radiusM) {
+    state.x *= WORLD.radiusM / range; state.y = 700 + (state.y - 700) * WORLD.radiusM / range;
+    state.message = 'Edge of the chart — turn back toward the lanterns.';
+  }
+
+  // --- fuel, storm, refuel ---
+  if (!onSurface) state.fuel = Math.max(0, state.fuel - dt * (0.07 + state.throttle * 0.21)); // ~8 min at cruise: a decision on long missions, not a timer on short ones
+  if (state.status === 'landed') {
+    state.fuel = Math.min(100, state.fuel + dt * 9);
+    state.hull = Math.min(100, state.hull + dt * 4);
+  }
+  state.inStorm = 0;
+  if (!onSurface) {
+    for (const cell of STORM_CELLS) {
+      const d = Math.hypot(state.x - cell.x, state.y - cell.y, (state.altM - cell.altM) * 1.6);
+      if (d < cell.radiusM) {
+        const depth = 1 - d / cell.radiusM;
+        state.inStorm = Math.max(state.inStorm, depth);
+        state.rollDeg += Math.sin(state.timeS * 7.3 + cell.x) * depth * 34 * dt;
+        state.altM = clamp(state.altM + Math.cos(state.timeS * 5.1) * depth * 6 * dt, 0, WORLD.ceilingM);
+        if (depth > 0.45) {
+          state.hull -= depth * 2.6 * dt;
+          if (state.hull <= 0) return crash(state, events, 'The storm tore the airframe apart.'), events;
+        }
+      }
+    }
+  }
+
+  // --- drifting lanterns: collect by flying close ---
+  if (!onSurface) {
+    for (const l of state.lanterns) {
+      if (!l.taken && Math.hypot(state.x - l.x, state.y - l.y, state.altM - l.altM) < 120) {
+        l.taken = true; state.lanternsCollected += 1; state.score += 75;
+        state.message = `Drifting lantern collected (${state.lanternsCollected})`;
+        events.push({ type: 'lantern', count: state.lanternsCollected });
+      }
+    }
+  }
+
+  if (!onSurface) {
+    stepObjectives(state, events, dt);
+    if (state.status === 'flying') handleGroundContact(state, events, dt);
+  }
+
+  if (state.timeLimitS > 0 && state.timeS > state.timeLimitS && state.status !== 'complete') {
+    state.status = 'timeout';
+    state.message = 'Dark fell before the delivery was made.';
+    events.push({ type: 'timeout' });
+  }
+  if (state.message && events.length) state.messageT = 4;
+  return events;
+}
+
+// Badge ids earned by a finished (or in-progress) flight, given campaign progress.
+export function badgesEarned(state, campaignDone) {
+  const got = [];
+  if (state.ringsFlown >= 1) got.push('first-ring');
+  if (state.landings >= 1) got.push('first-landing');
+  if (state.bestTouchdown === 'centre') got.push('precision');
+  if (state.objectives.some((o) => o.kind === 'photo' && o.done)) got.push('photo');
+  if (state.mission?.id === 'storm-post' && state.status === 'complete') got.push('storm-rider');
+  if (state.status === 'complete' && state.hull > 90) got.push('gentle');
+  if (state.maxSpeedKt >= 120) got.push('ton-up');
+  if (state.maxAltM * M_TO_FT >= 4500) got.push('high-post');
+  if (campaignDone >= 4) got.push('half-campaign');
+  if (campaignDone >= MISSIONS.length) got.push('postmaster');
+  if (state.mode === 'trial' && state.status === 'complete') got.push('trial');
+  if (state.mode === 'free' && state.lanternsCollected >= 5) got.push('collector');
+  return got;
+}
