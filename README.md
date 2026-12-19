@@ -18,8 +18,17 @@ lighthouse, and splashing down on lantern-lit floating runways.
   splashdowns in the glowing centre zone, a volcano crosswind landing, storm
   cells that shake the hull, a night-market circuit and a festival final.
 - **3 modes**: Campaign, Free Flight (collect 26 drifting lanterns), and a
-  10-ring Time Trial against your best time. **14 badges**, star ratings,
+  10-ring Time Trial against your best time. **18 badges**, star ratings,
   saved progress between visits.
+- **Hangar of 3 seaplanes** with real trade-offs: the balanced Lampion, the
+  fast fragile Layang Swift (182 kt, unlocks after 2 missions) and the slow
+  tough Badai Hauler (hull 132, stall 45 kt, unlocks after 4) — each with its
+  own livery, wing span, agility and fuel burn, chosen on the title screen.
+- **Weather fronts** roll over the archipelago in phases — clear dusk, sea
+  breeze, squall line, storm front — with gusting wind, rain, sea fog,
+  lightning and airframe turbulence; the HUD shows the current front and
+  forecasts the next, and the title screen maps the mail route and tonight's
+  fronts across all seven islands.
 - **Real flight discipline**: bank to turn, pitch trades speed for height,
   throttle, brake, stall below 52 kt with recovery, crosswind drift, fuel
   burn, hull damage, gentle water splashdowns and takeoffs again.

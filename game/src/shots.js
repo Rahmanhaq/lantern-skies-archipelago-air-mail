@@ -5,22 +5,24 @@ import { createFlight } from './world.js';
 import { SCREEN } from './render.js';
 
 const DEMO_SAVE = {
-  unlocked: 3, stars: { 'first-post': 3, medicine: 2, 'lighthouse-photo': 3 },
-  badges: ['first-ring', 'first-landing', 'photo', 'ton-up', 'gentle', 'precision'],
-  bestTrial: 214,
+  unlocked: 4, stars: { 'first-post': 3, medicine: 2, 'lighthouse-photo': 3, precision: 2 },
+  badges: ['first-ring', 'first-landing', 'photo', 'ton-up', 'gentle', 'precision', 'squall-post', 'swift-150'],
+  bestTrial: 214, plane: 'layang', planesFlown: ['lampion', 'layang'],
 };
 
 function coverFlight() {
-  const s = createFlight('campaign', 0);
+  const s = createFlight('campaign', 0, 'layang');
   // Banking gently toward the first lantern ring, Pasar Senja and its floating
   // runway ahead, the volcano on the horizon: chase view, ring, runway, HUD.
   Object.assign(s, {
     x: -120, y: -2350, altM: 438, headingDeg: 13, speedKt: 98,
     pitchDeg: 4, rollDeg: -13, throttle: 0.68, vspeedMs: 3.4,
-    fuel: 78, hull: 92, score: 850, timeS: 74, lanternsCollected: 2,
-    message: 'Lantern ring ahead — thread it, then splash down at Pelabuhan Lampion.',
+    fuel: 78, hull: 71, score: 850, timeS: 74, lanternsCollected: 2,
+    weatherStart: 'squall', windKt: 14,
+    message: 'Squall line ahead — thread the ring, then splash down at Pelabuhan Lampion.',
     messageT: 99,
   });
+  s.weather = { kind: 'squall', next: 'storm', phaseFrac: 0.6, name: 'SQUALL LINE', icon: '🌧', gustKt: 10, rain: 0.65, fog: 0.3, turbulence: 0.55 };
   return s;
 }
 

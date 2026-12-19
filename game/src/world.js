@@ -1,7 +1,7 @@
 // LANTERN SKIES flight model: one clear job — step the seaplane, the weather
 // and the mission objectives forward. Pure and DOM-free so the headless test
 // can fly whole missions with an autopilot (tests/flight-model.test.mjs).
-import { ISLANDS, RUNWAYS, MISSIONS, TRIAL_RINGS, STORM_CELLS, WORLD, islandById, runwayForIsland } from './config.js';
+import { ISLANDS, RUNWAYS, MISSIONS, TRIAL_RINGS, STORM_CELLS, WORLD, WEATHER, WEATHER_ORDER, WEATHER_PHASE_S, islandById, runwayForIsland, planeById } from './config.js';
 
 export const DEG = Math.PI / 180;
 export const KT_TO_MS = 0.514444;
@@ -12,6 +12,18 @@ export const wrapDeg = (d) => ((d % 360) + 360) % 360;
 // Signed smallest turn from heading a to heading b, in degrees (-180..180).
 export const headingDelta = (a, b) => ((b - a + 540) % 360) - 180;
 export const compassName = (deg) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(wrapDeg(deg) / 45) % 8];
+
+// The weather front over the archipelago at time t of a flight that started
+// in `startKind`: phases advance deterministically, so the HUD forecast and
+// the headless tests agree. Returns the current kind, the next kind, and how
+// far through the phase we are (0..1) for smooth gust build-up.
+export function weatherAt(startKind, t) {
+  const start = Math.max(0, WEATHER_ORDER.indexOf(startKind));
+  const phase = Math.floor(t / WEATHER_PHASE_S);
+  const kind = WEATHER_ORDER[(start + phase) % WEATHER_ORDER.length];
+  const next = WEATHER_ORDER[(start + phase + 1) % WEATHER_ORDER.length];
+  return { kind, next, phaseFrac: (t % WEATHER_PHASE_S) / WEATHER_PHASE_S, ...WEATHER[kind] };
+}
 
 // Deterministic drifting lanterns for Free Flight (and decoration elsewhere).
 export function driftingLanterns(seed = 7) {
@@ -54,7 +66,8 @@ export function runwayUnder(x, y) {
   return null;
 }
 
-export function createFlight(mode, missionIndex = 0) {
+export function createFlight(mode, missionIndex = 0, planeId = 'lampion') {
+  const plane = planeById(planeId);
   const mission = mode === 'campaign' ? MISSIONS[clamp(missionIndex, 0, MISSIONS.length - 1)] : null;
   const start = mission ? mission.start : { x: 0, y: -1900, altM: 430, headingDeg: 14, speedKt: 98 };
   const objectives = mission ? mission.objectives.map((o) => ({ ...o, done: false, holdS: 0 }))
@@ -64,8 +77,12 @@ export function createFlight(mode, missionIndex = 0) {
     x: start.x, y: start.y, altM: start.altM,
     headingDeg: start.headingDeg, speedKt: start.speedKt,
     pitchDeg: 2, rollDeg: 0, throttle: 0.62, vspeedMs: 0,
-    fuel: WORLD.startFuel, hull: WORLD.startHull,
+    fuel: WORLD.startFuel, hull: plane.hull, plane, planeId: plane.id,
+    baseWindKt: mission ? mission.windKt : 7,
     windKt: mission ? mission.windKt : 7, windFromDeg: mission ? mission.windFromDeg : 240,
+    weatherStart: mission ? (mission.weather || 'breeze') : 'breeze',
+    weather: weatherAt(mission ? (mission.weather || 'breeze') : 'breeze', 0),
+    weatherAtComplete: null,
     objectives, objectiveIndex: 0,
     lanterns: driftingLanterns(), lanternsCollected: 0,
     timeS: 0, timeLimitS: mission ? mission.timeLimitS : 0,
@@ -105,6 +122,7 @@ function awardStars(state) {
 
 function completeMission(state, events, why) {
   state.status = 'complete';
+  state.weatherAtComplete = state.weather.kind;
   state.stars = awardStars(state);
   state.score += 500 + state.stars * 250 + Math.round(state.hull) * 2 + Math.round(state.fuel);
   events.push({ type: 'complete', why, stars: state.stars });
@@ -239,6 +257,10 @@ export function stepFlight(state, input, dt) {
   if (state.status === 'complete' || state.status === 'crashed' || state.status === 'timeout') return events;
   dt = clamp(dt, 0, 0.05);
   state.timeS += dt;
+  state.weather = weatherAt(state.weatherStart, state.timeS);
+  // Gusts breathe inside a phase; the effective wind is what pushes the track.
+  const gust = state.weather.gustKt * (0.55 + 0.45 * Math.sin(state.timeS * 0.35 + state.weather.phaseFrac * 6.28));
+  state.windKt = Math.round(state.baseWindKt + gust);
   if (state.contactCooldownS > 0) state.contactCooldownS -= dt;
   if (state.messageT > 0) state.messageT -= dt;
 
@@ -247,27 +269,27 @@ export function stepFlight(state, input, dt) {
 
   // --- attitude: roll banks into a turn, pitch trades speed for height ---
   const rollTarget = onSurface ? 0 : clamp(input.roll || 0, -1, 1) * 52;
-  state.rollDeg += (rollTarget - state.rollDeg) * Math.min(1, dt * 3.2);
+  state.rollDeg += (rollTarget - state.rollDeg) * Math.min(1, dt * 3.2 * state.plane.agility);
   const pitchTarget = onSurface ? (state.speedKt > 62 ? clamp(input.pitch || 0, -1, 1) * 14 : 0)
     : clamp(input.pitch || 0, -1, 1) * 24;
   state.pitchDeg += (pitchTarget - state.pitchDeg) * Math.min(1, dt * 2.4);
 
   // --- speed: throttle sets it, climbing bleeds it, diving gains it ---
-  const engineKt = state.fuel > 0 ? 34 + state.throttle * 122 : 34;
-  const targetKt = onSurface ? state.throttle * 128 : engineKt - state.pitchDeg * 1.05;
+  const engineKt = state.fuel > 0 ? 34 + state.throttle * (state.plane.topKt - 34) : 34;
+  const targetKt = onSurface ? state.throttle * (state.plane.topKt - 30) : engineKt - state.pitchDeg * 1.05;
   const accel = onSurface ? 0.55 : 0.42;
-  state.speedKt += (clamp(targetKt, 0, WORLD.maxSpeedKt) - state.speedKt) * Math.min(1, dt * accel * 2.2);
+  state.speedKt += (clamp(targetKt, 0, state.plane.topKt + 12) - state.speedKt) * Math.min(1, dt * accel * 2.2);
   if (input.brake) state.speedKt = Math.max(0, state.speedKt - 26 * dt);
   if (onSurface && state.throttle < 0.08) state.speedKt = Math.max(0, state.speedKt - 9 * dt);
 
   // --- stall: too slow, the nose drops and the sea comes up ---
   const wasStall = state.stall;
-  state.stall = !onSurface && state.speedKt < WORLD.stallSpeedKt;
+  state.stall = !onSurface && state.speedKt < state.plane.stallKt;
   if (state.stall) {
     state.wasStalled = true;
     state.pitchDeg -= 16 * dt;
     if (!wasStall) events.push({ type: 'stall' });
-  } else if (state.wasStalled && state.speedKt > WORLD.stallSpeedKt + 14) {
+  } else if (state.wasStalled && state.speedKt > state.plane.stallKt + 14) {
     state.wasStalled = false;
     events.push({ type: 'stall-recovered' });
     state.message = 'Stall recovered — nose down, speed back.';
@@ -275,7 +297,7 @@ export function stepFlight(state, input, dt) {
 
   // --- turn, climb, move (wind pushes the ground track, not the nose) ---
   if (!onSurface) {
-    const turnRate = state.rollDeg * 0.52 * clamp(88 / Math.max(45, state.speedKt), 0.55, 1.5);
+    const turnRate = state.rollDeg * 0.52 * state.plane.agility * clamp(88 / Math.max(45, state.speedKt), 0.55, 1.5);
     state.headingDeg = wrapDeg(state.headingDeg + turnRate * dt);
     const liftSink = state.stall ? -7.5 : 0;
     state.vspeedMs = Math.sin(state.pitchDeg * DEG) * state.speedKt * KT_TO_MS * 0.92 + liftSink;
@@ -308,10 +330,10 @@ export function stepFlight(state, input, dt) {
   }
 
   // --- fuel, storm, refuel ---
-  if (!onSurface) state.fuel = Math.max(0, state.fuel - dt * (0.07 + state.throttle * 0.21)); // ~8 min at cruise: a decision on long missions, not a timer on short ones
+  if (!onSurface) state.fuel = Math.max(0, state.fuel - dt * (0.07 + state.throttle * 0.21) * state.plane.fuelBurn); // ~8 min at cruise: a decision on long missions, not a timer on short ones
   if (state.status === 'landed') {
     state.fuel = Math.min(100, state.fuel + dt * 9);
-    state.hull = Math.min(100, state.hull + dt * 4);
+    state.hull = Math.min(state.plane.hull, state.hull + dt * 4);
   }
   state.inStorm = 0;
   if (!onSurface) {
@@ -328,6 +350,13 @@ export function stepFlight(state, input, dt) {
         }
       }
     }
+  }
+
+  // --- weather front turbulence: squalls and storm fronts shake the frame ---
+  if (!onSurface && state.weather.turbulence > 0) {
+    const tb = state.weather.turbulence;
+    state.rollDeg += Math.sin(state.timeS * 6.1) * tb * 13 * dt;
+    state.altM = clamp(state.altM + Math.cos(state.timeS * 4.3) * tb * 3.2 * dt, 0, WORLD.ceilingM);
   }
 
   // --- drifting lanterns: collect by flying close ---
@@ -370,5 +399,8 @@ export function badgesEarned(state, campaignDone) {
   if (campaignDone >= MISSIONS.length) got.push('postmaster');
   if (state.mode === 'trial' && state.status === 'complete') got.push('trial');
   if (state.mode === 'free' && state.lanternsCollected >= 5) got.push('collector');
+  if (state.planeId === 'layang' && state.maxSpeedKt >= 150) got.push('swift-150');
+  if (state.planeId === 'badai' && state.bestTouchdown === 'centre') got.push('hauler-centre');
+  if (state.status === 'complete' && (state.weatherAtComplete === 'squall' || state.weatherAtComplete === 'storm')) got.push('squall-post');
   return got;
 }

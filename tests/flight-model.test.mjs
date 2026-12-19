@@ -2,10 +2,10 @@
 // whole missions through the real stepFlight() — no DOM, no rendering.
 // Run: node tests/flight-model.test.mjs
 import assert from 'node:assert';
-import { MISSIONS, BADGES, runwayForIsland, islandById } from '../game/src/config.js';
+import { MISSIONS, BADGES, PLANES, planeUnlocked, runwayForIsland, islandById } from '../game/src/config.js';
 import {
   createFlight, stepFlight, currentObjective, objectiveAnchor,
-  headingDelta, clamp, DEG, groundHeightM, runwayUnder,
+  headingDelta, clamp, DEG, groundHeightM, runwayUnder, weatherAt, badgesEarned,
 } from '../game/src/world.js';
 
 const DT = 1 / 30;
@@ -91,9 +91,10 @@ function fly(state, seconds, pilot = autopilot) {
   return events;
 }
 
-check('8 campaign missions, 14 badges, every objective kind present', () => {
+check('8 campaign missions, 18 badges, 3 hangar planes, every objective kind present', () => {
   assert.equal(MISSIONS.length, 8);
-  assert.equal(BADGES.length, 14);
+  assert.equal(BADGES.length, 18);
+  assert.equal(PLANES.length, 3);
   const kinds = new Set(MISSIONS.flatMap((m) => m.objectives.map((o) => o.kind)));
   assert.deepEqual([...kinds].sort(), ['land', 'photo', 'ring']);
 });
@@ -189,6 +190,51 @@ check('fuel burns in flight and the engine fades when dry', () => {
   s.fuel = 1.2;
   fly(s, 30, () => ({ roll: 0, pitch: 0.1, throttleDelta: 1, brake: false }));
   assert.equal(s.fuel, 0);
+});
+
+check('hangar: Swift is faster and thirstier, Hauler tougher with a lower stall', () => {
+  const swift = createFlight('free', 0, 'layang');
+  const hauler = createFlight('free', 0, 'badai');
+  assert.equal(swift.hull, 78); assert.equal(hauler.hull, 132);
+  assert.ok(swift.plane.topKt > hauler.plane.topKt);
+  assert.ok(hauler.plane.stallKt < swift.plane.stallKt);
+  assert.ok(!planeUnlocked(PLANES[1], 1) && planeUnlocked(PLANES[1], 2), 'Swift unlocks after 2 missions');
+  assert.ok(!planeUnlocked(PLANES[2], 3) && planeUnlocked(PLANES[2], 4), 'Hauler unlocks after 4 missions');
+  for (const s of [swift, hauler]) {
+    s.throttle = 1; s.fuel = 100;
+    fly(s, 45, () => ({ roll: 0, pitch: 0, throttleDelta: 1, brake: false }));
+  }
+  assert.ok(swift.maxSpeedKt >= 150, `Swift reached ${swift.maxSpeedKt.toFixed(0)} kt`);
+  assert.ok(swift.maxSpeedKt > hauler.maxSpeedKt + 25, 'Swift clearly outruns the Hauler');
+  assert.ok(swift.fuel < hauler.fuel, `Swift burns more fuel (${swift.fuel.toFixed(0)} vs ${hauler.fuel.toFixed(0)})`);
+  assert.ok(badgesEarned(swift, 2).includes('swift-150'), 'Swift 150 badge earned');
+});
+
+check('WIN: autopilot flies mission 1 in the Hauler too', () => {
+  const s = createFlight('campaign', 0, 'badai');
+  fly(s, 700);
+  assert.equal(s.status, 'complete', `status ${s.status}, objective ${s.objectiveIndex}, hull ${s.hull}`);
+});
+
+check('weather fronts advance, gust, and shake the airframe', () => {
+  assert.equal(weatherAt('breeze', 0).kind, 'breeze');
+  assert.equal(weatherAt('breeze', 80).kind, 'squall');
+  assert.equal(weatherAt('breeze', 160).kind, 'storm');
+  assert.equal(weatherAt('storm', 80).next, 'breeze');
+  const s = createFlight('campaign', 5); // Storm Post starts in a storm front
+  assert.equal(s.weather.kind, 'storm');
+  const calmWind = s.baseWindKt;
+  fly(s, 20, () => ({ roll: 0, pitch: 0.05, throttleDelta: 0, brake: false }));
+  assert.ok(s.windKt > calmWind, `gusts raise effective wind ${calmWind} -> ${s.windKt} kt`);
+  assert.ok(s.weather.rain === 1 && s.weather.turbulence === 1);
+});
+
+check('squall-post badge: finishing in bad weather counts', () => {
+  const s = createFlight('campaign', 0);
+  s.status = 'complete'; s.weatherAtComplete = 'squall';
+  assert.ok(badgesEarned(s, 1).includes('squall-post'));
+  s.weatherAtComplete = 'clear';
+  assert.ok(!badgesEarned(s, 1).includes('squall-post'));
 });
 
 console.log(`\n${passed} flight-model checks passed`);

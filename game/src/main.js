@@ -1,7 +1,7 @@
 // LANTERN SKIES — Archipelago Air Mail: one clear job — own the screen state
 // machine, the fixed-step flight loop, saved progress and badge awards, and
 // hand every frame to render.js. Flight rules live in world.js.
-import { MISSIONS, BADGES } from './config.js';
+import { MISSIONS, BADGES, PLANES, planeById, planeUnlocked } from './config.js';
 import { createFlight, stepFlight, badgesEarned } from './world.js';
 import { drawFrame, layoutButtons, SCREEN } from './render.js';
 import { createInput } from './input.js';
@@ -18,16 +18,16 @@ const SAVE_KEY = 'lantern-skies-save-v1';
 function loadSave() {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
-    if (raw) return { unlocked: 0, stars: {}, badges: [], bestTrial: 0, ...JSON.parse(raw) };
+    if (raw) return { unlocked: 0, stars: {}, badges: [], bestTrial: 0, plane: 'lampion', planesFlown: [], ...JSON.parse(raw) };
   } catch { /* private mode: progress simply does not persist */ }
-  return { unlocked: 0, stars: {}, badges: [], bestTrial: 0 };
+  return { unlocked: 0, stars: {}, badges: [], bestTrial: 0, plane: 'lampion', planesFlown: [] };
 }
 const save = loadSave();
 function persist() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch { /* see above */ } }
 
 const audio = createAudio();
 let screen = SCREEN.TITLE;
-let state = createFlight('campaign', 0);
+let state = createFlight('campaign', 0, save.plane);
 let hoverId = null;
 let selectedMission = Math.min(save.unlocked, MISSIONS.length - 1);
 let stallBeepT = 0;
@@ -35,7 +35,12 @@ let stallBeepT = 0;
 function announce(msg) { if (statusEl) statusEl.textContent = msg; }
 
 function startFlight(mode, missionIndex = selectedMission) {
-  state = createFlight(mode, missionIndex);
+  state = createFlight(mode, missionIndex, save.plane);
+  if (!save.planesFlown.includes(save.plane)) {
+    save.planesFlown.push(save.plane);
+    if (save.planesFlown.length >= PLANES.length) awardBadges(['hangar']);
+    persist();
+  }
   screen = SCREEN.PLAY;
   const what = mode === 'campaign' ? `${state.mission.title}: ${state.mission.brief}`
     : mode === 'trial' ? 'Time Trial: fly the 10 lantern rings as fast as you can.'
@@ -97,6 +102,13 @@ function activate(id) {
   if (id.startsWith('mode:')) {
     const mode = id.slice(5);
     startFlight(mode, selectedMission);
+  } else if (id.startsWith('plane:')) {
+    const plane = planeById(id.slice(6));
+    if (planeUnlocked(plane, Object.keys(save.stars).length)) {
+      save.plane = plane.id; persist();
+      state = createFlight('campaign', selectedMission, save.plane);
+      announce(`Hangar: ${plane.name} — ${plane.role}.`);
+    }
   } else if (id.startsWith('mission:')) {
     const i = Number(id.slice(8));
     if (i <= save.unlocked) { selectedMission = i; startFlight('campaign', i); }
@@ -106,9 +118,9 @@ function activate(id) {
     if (screen === SCREEN.WIN && state.mode === 'campaign' && state.missionIndex < MISSIONS.length - 1) {
       selectedMission = state.missionIndex + 1;
       startFlight('campaign', selectedMission);
-    } else { screen = SCREEN.TITLE; state = createFlight('campaign', selectedMission); }
+    } else { screen = SCREEN.TITLE; state = createFlight('campaign', selectedMission, save.plane); }
   } else if (id === 'resume') screen = SCREEN.PLAY;
-  else if (id === 'title') { screen = SCREEN.TITLE; state = createFlight('campaign', selectedMission); }
+  else if (id === 'title') { screen = SCREEN.TITLE; state = createFlight('campaign', selectedMission, save.plane); }
 }
 
 const input = createInput(canvas, (action) => {
@@ -127,6 +139,13 @@ const input = createInput(canvas, (action) => {
       if (code === 'Digit1') startFlight('campaign', selectedMission);
       if (code === 'Digit2') startFlight('free');
       if (code === 'Digit3') startFlight('trial');
+      if (code === 'KeyQ' || code === 'KeyE') {
+        const done = Object.keys(save.stars).length;
+        const open = PLANES.filter((pl) => planeUnlocked(pl, done));
+        const idx = open.findIndex((pl) => pl.id === save.plane);
+        const next = open[(idx + (code === 'KeyE' ? 1 : open.length - 1)) % open.length];
+        activate(`plane:${next.id}`);
+      }
       if (code === 'KeyH') screen = SCREEN.HELP;
     } else if (screen === SCREEN.PLAY) {
       if (code === 'KeyP' || code === 'Escape') screen = SCREEN.PAUSED;

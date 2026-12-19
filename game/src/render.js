@@ -2,8 +2,8 @@
 // archipelago, the lit instrument panel, the HUD tapes and every screen.
 // Pseudo-3D projection (no library): world points are rotated into the
 // plane's forward/right frame and divided by distance, far objects first.
-import { ISLANDS, RUNWAYS, MISSIONS, BADGES, MODES, STORM_CELLS, islandById } from './config.js';
-import { DEG, M_TO_FT, clamp, wrapDeg, headingDelta, compassName, currentObjective, objectiveAnchor } from './world.js';
+import { ISLANDS, RUNWAYS, MISSIONS, BADGES, MODES, PLANES, WEATHER, STORM_CELLS, islandById, planeUnlocked } from './config.js';
+import { DEG, M_TO_FT, clamp, wrapDeg, headingDelta, compassName, currentObjective, objectiveAnchor, weatherAt } from './world.js';
 
 export const SCREEN = { TITLE: 'title', PLAY: 'play', PAUSED: 'paused', HELP: 'help', WIN: 'win', CRASH: 'crash' };
 
@@ -323,6 +323,7 @@ function drawBoatsAndLanterns(ctx, state, cam, t) {
 
 // ---------- the seaplane, big in the chase frame ----------
 function drawSeaplane(ctx, state, W, H, t) {
+  const pal = state.plane.palette, span = state.plane.wingSpan;
   const cx = W / 2 + state.rollDeg * 1.1;
   const cy = H * 0.665 - state.pitchDeg * 2.2 + Math.sin(t * 2.1) * 3;
   const s = H / 800; // design scale at 1280x800
@@ -338,7 +339,7 @@ function drawSeaplane(ctx, state, W, H, t) {
     ctx.beginPath(); ctx.moveTo(side * 20, -6); ctx.lineTo(side * 86, 92); ctx.stroke();
     roundRect(ctx, side * 86 - 17, 84, 34, 92, 15);
     const fg = ctx.createLinearGradient(side * 86 - 17, 0, side * 86 + 17, 0);
-    fg.addColorStop(0, '#c94f43'); fg.addColorStop(0.5, '#ff8a5c'); fg.addColorStop(1, '#a83a34');
+    fg.addColorStop(0, pal.float[0]); fg.addColorStop(0.5, pal.float[1]); fg.addColorStop(1, pal.float[2]);
     ctx.fillStyle = fg; ctx.fill(); ctx.strokeStyle = 'rgba(60,20,16,0.6)'; ctx.lineWidth = 2; ctx.stroke();
     ctx.fillStyle = '#fff3d6'; ctx.fillRect(side * 86 - 17, 118, 34, 9);
   }
@@ -346,15 +347,15 @@ function drawSeaplane(ctx, state, W, H, t) {
   ctx.beginPath();
   ctx.moveTo(-118, 128); ctx.quadraticCurveTo(0, 104, 118, 128);
   ctx.lineTo(104, 152); ctx.quadraticCurveTo(0, 132, -104, 152); ctx.closePath();
-  ctx.fillStyle = '#e85d75'; ctx.fill(); ctx.strokeStyle = 'rgba(80,20,40,0.55)'; ctx.lineWidth = 2.4; ctx.stroke();
+  ctx.fillStyle = pal.tail; ctx.fill(); ctx.strokeStyle = 'rgba(80,20,40,0.55)'; ctx.lineWidth = 2.4; ctx.stroke();
   ctx.beginPath();
   ctx.moveTo(-13, 150); ctx.quadraticCurveTo(-16, 62, 0, 44); ctx.quadraticCurveTo(16, 62, 13, 150); ctx.closePath();
-  ctx.fillStyle = '#d64550'; ctx.fill(); ctx.stroke();
+  ctx.fillStyle = pal.fin; ctx.fill(); ctx.stroke();
   text(ctx, '🏮', 0, 104, 30, INK, 'center');
   // fuselage tapering to the nose
   const body = ctx.createLinearGradient(-46, 0, 46, 0);
-  body.addColorStop(0, '#b8433c'); body.addColorStop(0.38, '#ff8a5c');
-  body.addColorStop(0.62, '#ffb347'); body.addColorStop(1, '#c94f43');
+  body.addColorStop(0, pal.body[0]); body.addColorStop(0.38, pal.body[1]);
+  body.addColorStop(0.62, pal.body[2]); body.addColorStop(1, pal.body[3]);
   ctx.beginPath();
   ctx.moveTo(-30, 148);
   ctx.quadraticCurveTo(-52, 30, -40, -52);
@@ -382,25 +383,25 @@ function drawSeaplane(ctx, state, W, H, t) {
   ctx.beginPath(); ctx.moveTo(-27, -58); ctx.lineTo(27, -58); ctx.stroke();
   // high wing with lantern stripes + struts
   ctx.strokeStyle = '#33424e'; ctx.lineWidth = 6;
-  for (const side of [-1, 1]) { ctx.beginPath(); ctx.moveTo(side * 30, 26); ctx.lineTo(side * 150, -34); ctx.stroke(); }
+  for (const side of [-1, 1]) { ctx.beginPath(); ctx.moveTo(side * 30, 26); ctx.lineTo(side * span * 0.63, -34); ctx.stroke(); }
   ctx.beginPath();
-  ctx.moveTo(-238, -30); ctx.quadraticCurveTo(-120, -58, 0, -60);
-  ctx.quadraticCurveTo(120, -58, 238, -30);
-  ctx.quadraticCurveTo(120, -14, 0, -14); ctx.quadraticCurveTo(-120, -14, -238, -30);
+  ctx.moveTo(-span, -30); ctx.quadraticCurveTo(-span * 0.5, -58, 0, -60);
+  ctx.quadraticCurveTo(span * 0.5, -58, span, -30);
+  ctx.quadraticCurveTo(span * 0.5, -14, 0, -14); ctx.quadraticCurveTo(-span * 0.5, -14, -span, -30);
   ctx.closePath();
-  const wing = ctx.createLinearGradient(-238, 0, 238, 0);
-  wing.addColorStop(0, '#c94f43'); wing.addColorStop(0.5, '#ffb347'); wing.addColorStop(1, '#c94f43');
+  const wing = ctx.createLinearGradient(-span, 0, span, 0);
+  wing.addColorStop(0, pal.wing[0]); wing.addColorStop(0.5, pal.wing[1]); wing.addColorStop(1, pal.wing[2]);
   ctx.fillStyle = wing; ctx.fill(); ctx.strokeStyle = 'rgba(80,26,18,0.65)'; ctx.lineWidth = 2.6; ctx.stroke();
   for (let i = -4; i <= 4; i += 1) {
     if (!i) continue;
-    ctx.beginPath(); ctx.ellipse(i * 48, -38 + Math.abs(i) * 1.6, 11, 14, 0, 0, 6.29);
+    ctx.beginPath(); ctx.ellipse(i * span * 0.20, -38 + Math.abs(i) * 1.6, 11, 14, 0, 0, 6.29);
     ctx.fillStyle = i % 2 ? '#ff6b9d' : '#7ae0d3'; ctx.fill();
     ctx.strokeStyle = 'rgba(90,40,20,0.5)'; ctx.lineWidth = 1.4; ctx.stroke();
   }
-  text(ctx, 'LANTERN SKIES', 0, -38, 19, '#5a2418', 'center');
+  text(ctx, state.plane.name, 0, -38, 19, '#2c1a12', 'center');
   // navigation lights: red left, green right, white tail strobe
   const blink = Math.sin(t * 6) > 0.55;
-  for (const [x, color] of [[-238, '#ff4040'], [238, '#38e07a']]) {
+  for (const [x, color] of [[-span, '#ff4040'], [span, '#38e07a']]) {
     ctx.save(); ctx.shadowColor = color; ctx.shadowBlur = 18;
     ctx.beginPath(); ctx.arc(x, -30, 7, 0, 6.29); ctx.fillStyle = color; ctx.fill(); ctx.restore();
   }
@@ -430,6 +431,40 @@ function drawSeaplane(ctx, state, W, H, t) {
     const shY = H * 0.665 + 190 * s + state.altM * 0.05;
     ctx.beginPath(); ctx.ellipse(cx + 26, Math.min(shY, H - 130), 210 * s, 26 * s, 0, 0, 6.29);
     ctx.fillStyle = `rgba(4,30,42,${clamp(0.34 - state.altM / 3200, 0.05, 0.34)})`; ctx.fill();
+  }
+}
+
+// Weather front overlay: rain streaks, sea fog and lightning flashes scale
+// with the front the flight model reports (state.weather), so what shakes the
+// airframe is exactly what the pilot sees.
+function drawWeatherOverlay(ctx, state, W, H, t) {
+  const wx = state.weather;
+  const rain = Math.max(wx.rain, state.inStorm > 0.15 ? 0.5 : 0);
+  if (wx.fog > 0) {
+    const fog = ctx.createLinearGradient(0, H * 0.25, 0, H * 0.85);
+    fog.addColorStop(0, `rgba(190,205,230,${wx.fog * 0.34})`);
+    fog.addColorStop(1, `rgba(190,205,230,${wx.fog * 0.10})`);
+    ctx.fillStyle = fog; ctx.fillRect(0, H * 0.25, W, H * 0.6);
+  }
+  if (rain > 0) {
+    ctx.strokeStyle = `rgba(190,215,255,${0.22 + rain * 0.45})`; ctx.lineWidth = 1.7;
+    const drops = Math.round(30 + rain * 90);
+    for (let i = 0; i < drops; i += 1) {
+      const rx2 = seeded(41, i) * W, ry2 = (seeded(43, i) * H + t * (560 + rain * 340)) % H;
+      ctx.beginPath(); ctx.moveTo(rx2, ry2); ctx.lineTo(rx2 - 8 - rain * 6, ry2 + 24 + rain * 12); ctx.stroke();
+    }
+  }
+  if (wx.kind === 'storm' || wx.kind === 'squall') {
+    // Lightning: a bolt every few seconds, flash strongest in a storm front.
+    const cycle = (t % 4.7) / 4.7, boltX = W * (0.18 + seeded(53, Math.floor(t / 4.7)) * 0.64);
+    if (cycle < 0.045) {
+      ctx.fillStyle = `rgba(230,238,255,${wx.kind === 'storm' ? 0.34 : 0.18})`;
+      ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = '#fdf6c8'; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+      ctx.beginPath(); let bx = boltX, by = H * 0.06; ctx.moveTo(bx, by);
+      for (let seg = 0; seg < 6; seg += 1) { bx += (seeded(59, seg + Math.floor(t / 4.7) * 7) - 0.5) * 64; by += H * 0.055; ctx.lineTo(bx, by); }
+      ctx.stroke();
+    }
   }
 }
 
@@ -569,15 +604,17 @@ function drawHud(ctx, state, W, H, t, save) {
     text(ctx, `🏮 Lanterns collected: ${state.lanternsCollected} / 26`, 28, 100, 16, '#7ae0d3', 'left');
   }
   // score card, top-right
-  panel(ctx, W - 366, 14, 352, 118, 14);
+  panel(ctx, W - 366, 14, 352, 136, 14);
   text(ctx, `SCORE ${state.score.toLocaleString('en-US')}`, W - 28, 40, 24, '#ffffff', 'right');
   const clock = state.timeLimitS > 0
     ? `⏱ ${fmtTime(Math.max(0, state.timeLimitS - state.timeS))} LEFT`
     : `⏱ ${fmtTime(state.timeS)}`;
-  text(ctx, clock, W - 28, 70, 19, state.timeLimitS && state.timeLimitS - state.timeS < 30 ? '#ff8080' : GOLD, 'right');
-  text(ctx, `WIND ${state.windKt} kt from ${String(state.windFromDeg).padStart(3, '0')}° · 🏮×${state.lanternsCollected}`,
-    W - 28, 98, 15.5, 'rgba(255,243,214,0.9)', 'right', 600);
-  drawMinimap(ctx, state, W - 196, 142, 182);
+  text(ctx, clock, W - 28, 64, 19, state.timeLimitS && state.timeLimitS - state.timeS < 30 ? '#ff8080' : GOLD, 'right');
+  text(ctx, `${state.weather.icon} ${state.weather.name} · WIND ${state.windKt} kt from ${String(state.windFromDeg).padStart(3, '0')}°`,
+    W - 28, 88, 15.5, state.weather.kind === 'storm' ? '#cdd8ff' : 'rgba(255,243,214,0.9)', 'right', 600);
+  text(ctx, `✈ ${state.plane.name} · next: ${WEATHER[state.weather.next].icon} ${WEATHER[state.weather.next].name} · 🏮×${state.lanternsCollected}`,
+    W - 28, 110, 13.5, 'rgba(122,224,211,0.95)', 'right', 600);
+  drawMinimap(ctx, state, W - 196, 158, 182);
   // speed + altitude tapes
   drawTape(ctx, 14, 210, 104, 250, 'SPD', state.speedKt, 'KNOTS', 20, state.stall ? '#ff4040' : GOLD);
   drawTape(ctx, W - 118, 352, 104, 250, 'ALT', state.altM * M_TO_FT, 'FEET', 500, GOLD);
@@ -659,24 +696,23 @@ export function drawScene(ctx, state, W, H, t) {
   drawBoatsAndLanterns(ctx, state, cam, t);
   ctx.restore();
   drawSeaplane(ctx, state, W, H, t);
-  if (state.inStorm > 0.15) { // rain on the camera
-    ctx.strokeStyle = `rgba(190,215,255,${0.25 + state.inStorm * 0.4})`; ctx.lineWidth = 1.6;
-    for (let i = 0; i < 70; i += 1) {
-      const rx2 = seeded(41, i) * W, ry2 = (seeded(43, i) * H + t * 620) % H;
-      ctx.beginPath(); ctx.moveTo(rx2, ry2); ctx.lineTo(rx2 - 7, ry2 + 24); ctx.stroke();
-    }
-  }
+  drawWeatherOverlay(ctx, state, W, H, t);
 }
 
 // ---------- screens ----------
 export function layoutButtons(screen, W, H, save) {
   const buttons = [];
   if (screen === SCREEN.TITLE) {
-    MODES.forEach((m, i) => buttons.push({ id: `mode:${m.id}`, x: 56, y: 316 + i * 74, w: 400, h: 64, label: m.name, blurb: m.blurb }));
+    const done = Object.keys(save?.stars || {}).length;
+    MODES.forEach((m, i) => buttons.push({ id: `mode:${m.id}`, x: 48, y: 228 + i * 62, w: 360, h: 54, label: m.name, blurb: m.blurb }));
+    PLANES.forEach((pl, i) => buttons.push({ id: `plane:${pl.id}`, x: 48, y: 446 + i * 70, w: 360, h: 62,
+      label: `✈ ${pl.name}`, blurb: `${pl.topKt}kt · stall ${pl.stallKt} · hull ${pl.hull} · ${pl.tag}`,
+      locked: !planeUnlocked(pl, done), lockNote: `finish ${pl.unlockAfter} missions`,
+      selected: (save?.plane || 'lampion') === pl.id, swatch: pl.palette.body[1] }));
     MISSIONS.forEach((m, i) => {
       const col = i % 2, row = Math.floor(i / 2);
-      buttons.push({ id: `mission:${i}`, x: 500 + col * 372, y: 316 + row * 74, w: 356, h: 64,
-        label: m.title, blurb: m.cargo, locked: i > (save?.unlocked ?? 0), stars: save?.stars?.[m.id] || 0 });
+      buttons.push({ id: `mission:${i}`, x: 432 + col * 404, y: 228 + row * 62, w: 392, h: 54,
+        label: m.title, blurb: `${m.cargo} · ${WEATHER[m.weather || 'breeze'].icon}`, locked: i > (save?.unlocked ?? 0), stars: save?.stars?.[m.id] || 0 });
     });
   }
   if (screen === SCREEN.WIN || screen === SCREEN.CRASH) {
@@ -692,36 +728,83 @@ export function layoutButtons(screen, W, H, save) {
 function drawButtons(ctx, buttons, hoverId) {
   for (const b of buttons) {
     roundRect(ctx, b.x, b.y, b.w, b.h, 14);
-    ctx.fillStyle = b.locked ? 'rgba(30,40,52,0.78)' : hoverId === b.id ? 'rgba(255,150,70,0.92)' : 'rgba(8,44,60,0.88)';
+    ctx.fillStyle = b.locked ? 'rgba(30,40,52,0.78)' : b.selected ? 'rgba(122,80,20,0.94)' : hoverId === b.id ? 'rgba(255,150,70,0.92)' : 'rgba(8,44,60,0.88)';
     ctx.fill();
     ctx.strokeStyle = b.locked ? 'rgba(255,243,214,0.25)' : GOLD; ctx.lineWidth = 2.2; ctx.stroke();
-    text(ctx, b.locked ? `🔒 ${b.label}` : b.label, b.x + 20, b.y + (b.blurb ? 21 : b.h / 2), 17.5,
+    text(ctx, b.locked ? `🔒 ${b.label}` : b.label, b.x + 20, b.y + (b.blurb ? 18 : b.h / 2), 17.5,
       b.locked ? 'rgba(255,243,214,0.45)' : '#ffffff', 'left');
-    if (b.blurb) text(ctx, b.blurb, b.x + 20, b.y + 45, 14, 'rgba(255,243,214,0.82)', 'left', 600);
+    if (b.blurb) text(ctx, b.locked && b.lockNote ? `🔒 unlock: ${b.lockNote} · ${b.blurb}` : b.blurb, b.x + 20, b.y + b.h - 15, 13.5, 'rgba(255,243,214,0.82)', 'left', 600);
+    if (b.swatch) { ctx.beginPath(); ctx.arc(b.x + b.w - 26, b.y + 20, 11, 0, 6.29); ctx.fillStyle = b.swatch; ctx.fill(); ctx.strokeStyle = '#fff3d6'; ctx.lineWidth = 2; ctx.stroke(); }
+    if (b.selected) text(ctx, '✓ FLYING', b.x + b.w - 52, b.y + 20, 14, GOLD, 'right');
     if (b.stars) text(ctx, '★'.repeat(b.stars) + '☆'.repeat(3 - b.stars), b.x + b.w - 18, b.y + 21, 18, GOLD, 'right');
   }
 }
 
+// The archipelago campaign map: every island, the dashed mail route through
+// the mission destinations in order, stars earned, and tonight's forecast.
+function drawCampaignMap(ctx, x, y, w, h, save) {
+  panel(ctx, x, y, w, h, 14);
+  text(ctx, '🗺 ARCHIPELAGO MAIL ROUTE', x + 18, y + 22, 16, GOLD, 'left');
+  const mapW = w * 0.58, mx = x + 14, my = y + 40, mh = h - 52;
+  // Fit the whole archipelago (x -4200..4200, y -3600..5400) inside the panel.
+  const px = (wx) => mx + ((wx + 4200) / 8400) * mapW;
+  const py = (wy) => my + mh - ((wy + 3600) / 9000) * mh;
+  // dashed route: Pasar Senja through each mission's final landing island
+  const route = ['pasar', 'pelabuhan', 'sawah', 'pasar', 'pelabuhan', 'gunung', 'badai', 'pasar', 'pasar'];
+  ctx.strokeStyle = 'rgba(255,215,106,0.85)'; ctx.lineWidth = 2.2; ctx.setLineDash([6, 5]);
+  ctx.beginPath();
+  route.forEach((id, i) => { const isl = islandById(id); i ? ctx.lineTo(px(isl.x), py(isl.y)) : ctx.moveTo(px(isl.x), py(isl.y)); });
+  ctx.stroke(); ctx.setLineDash([]);
+  for (const isl of ISLANDS) {
+    const ix = px(isl.x), iy = py(isl.y);
+    const r = Math.max(9, isl.radiusM / 8400 * mapW * 0.62), ry2 = Math.max(5, isl.radiusM / 9000 * mh * 0.95);
+    ctx.beginPath(); ctx.ellipse(ix, iy, r, ry2, 0, 0, 6.29);
+    ctx.fillStyle = isl.kind === 'volcano' ? '#c96a4a' : isl.kind === 'stormpeak' ? '#5a5a8a' : '#2f9e68'; ctx.fill();
+    ctx.strokeStyle = 'rgba(255,243,214,0.65)'; ctx.lineWidth = 1.4; ctx.stroke();
+    text(ctx, isl.name, ix, iy + ry2 + 8, 9.5, INK, 'center', 600);
+  }
+  MISSIONS.forEach((m, i) => {
+    const dest = [...m.objectives].reverse().find((o) => o.kind === 'land');
+    if (!dest) return;
+    const isl = islandById(dest.islandId);
+    const nx = px(isl.x) + 16 + Math.cos(i * 2.4) * 13, ny = py(isl.y) - 13 + Math.sin(i * 2.4) * 8;
+    ctx.beginPath(); ctx.arc(nx, ny, 10, 0, 6.29);
+    ctx.fillStyle = (save?.stars?.[m.id] || 0) > 0 ? GOLD : 'rgba(8,44,60,0.92)'; ctx.fill();
+    ctx.strokeStyle = '#fff3d6'; ctx.lineWidth = 1.6; ctx.stroke();
+    text(ctx, String(i + 1), nx, ny, 12, (save?.stars?.[m.id] || 0) > 0 ? '#5a3410' : INK, 'center');
+  });
+  // forecast + badges on the right of the map panel
+  const fx = x + mapW + 34;
+  text(ctx, '🌦 TONIGHT\'S FRONTS', fx, y + 22, 16, GOLD, 'left');
+  const fronts = ['breeze', 'squall', 'storm', 'squall'];
+  fronts.forEach((kind, i) => {
+    text(ctx, `${WEATHER[kind].icon} ${WEATHER[kind].name}${i === 0 ? ' →' : ''}`, fx, y + 50 + i * 21, 14,
+      kind === 'storm' ? '#cdd8ff' : INK, 'left', 600);
+  });
+  const earned = BADGES.filter((b) => save?.badges?.includes(b.id));
+  text(ctx, `🏅 BADGES ${earned.length}/${BADGES.length}`, fx, y + h - 42, 15, GOLD, 'left');
+  text(ctx, earned.length ? earned.slice(-4).map((b) => b.name).join(' · ') : 'Fly your first lantern ring!',
+    fx, y + h - 18, 13, INK, 'left', 600);
+}
+
 function drawTitle(ctx, state, W, H, t, save, hoverId) {
   drawScene(ctx, state, W, H, t);
-  ctx.fillStyle = 'rgba(10,16,44,0.42)'; ctx.fillRect(0, 0, W, H);
-  text(ctx, '🏮 LANTERN SKIES 🏮', W / 2, 74, 64, GOLD, 'center');
-  text(ctx, 'ARCHIPELAGO AIR MAIL', W / 2, 126, 30, '#7ae0d3', 'center');
-  text(ctx, 'Fly the mail seaplane between sunset islands: thread lantern rings, photograph the lighthouse,',
-    W / 2, 164, 19, INK, 'center', 600);
-  text(ctx, 'beat the storm cells and splash down on floating runways — watch fuel, hull, wind and stall.',
-    W / 2, 192, 19, INK, 'center', 600);
-  text(ctx, 'CHOOSE A MODE', 56, 292, 20, AMBER, 'left');
-  text(ctx, 'CAMPAIGN MISSIONS — 8 DELIVERIES', 500, 292, 20, AMBER, 'left');
+  ctx.fillStyle = 'rgba(10,16,44,0.46)'; ctx.fillRect(0, 0, W, H);
+  text(ctx, '🏮 LANTERN SKIES 🏮', W / 2, 58, 58, GOLD, 'center');
+  text(ctx, 'ARCHIPELAGO AIR MAIL', W / 2, 104, 27, '#7ae0d3', 'center');
+  text(ctx, 'Thread lantern rings between sunset islands, ride the weather fronts, splash down on floating runways.',
+    W / 2, 138, 18.5, INK, 'center', 600);
+  text(ctx, 'Choose a mode, pick your seaplane in the hangar, then fly the mail — watch fuel, hull, wind and stall.',
+    W / 2, 164, 18.5, INK, 'center', 600);
+  text(ctx, 'CHOOSE A MODE', 48, 204, 19, AMBER, 'left');
+  text(ctx, '🛩 HANGAR — PICK YOUR SEAPLANE', 48, 422, 19, AMBER, 'left');
+  text(ctx, 'CAMPAIGN MISSIONS — 8 DELIVERIES', 432, 204, 19, AMBER, 'left');
   drawButtons(ctx, layoutButtons(SCREEN.TITLE, W, H, save), hoverId);
-  const earned = BADGES.filter((b) => save?.badges?.includes(b.id));
-  panel(ctx, 56, 620, 1168, 58, 14);
-  text(ctx, `🏅 BADGES ${earned.length}/${BADGES.length}:`, 76, 638, 16, GOLD, 'left');
-  text(ctx, earned.length ? earned.map((b) => b.name).join(' · ') : 'None yet — fly through your first lantern ring!',
-    76, 662, 15, INK, 'left', 600);
+  drawCampaignMap(ctx, 432, 486, 800, 170, save);
   text(ctx, '←→/A D bank & turn · ↑↓ pitch · SHIFT/CTRL throttle · SPACE brake · mouse steers · P pause · H help · M mute',
-    W / 2, 692, 17.5, '#ffffff', 'center', 600);
-  text(ctx, 'Enter = start selected mission · 1/2/3 = mode', W / 2, 720, 15, 'rgba(255,243,214,0.8)', 'center', 600);
+    W / 2, 684, 17, '#ffffff', 'center', 600);
+  text(ctx, 'Enter = start selected mission · 1/2/3 = mode · Q/E = hangar plane',
+    W / 2, 712, 15, 'rgba(255,243,214,0.85)', 'center', 600);
 }
 
 function drawEndPanel(ctx, state, W, H, won, hoverId) {
@@ -772,6 +855,10 @@ function drawHelp(ctx, W, H) {
     ['WATER', 'A seaplane may splash down gently and depart again.'],
     ['FUEL & HULL', 'Both refill on a runway. Storm cores shake hull loose.'],
     ['PHOTO', 'Hold the altitude band near the lighthouse for 3 s.'],
+    ['HANGAR', 'Q/E or click: Lampion, Layang Swift (fast, fragile),'],
+    ['', 'Badai Hauler (slow, tough). Stats change the flight.'],
+    ['WEATHER', 'Fronts roll in: breeze, squall, storm — gusts, rain,'],
+    ['', 'lightning and turbulence. The HUD forecasts the next.'],
   ];
   lines.forEach(([k, v], i) => {
     text(ctx, k, W / 2 - 420, 176 + i * 38, 19, GOLD, 'left');

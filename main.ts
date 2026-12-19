@@ -2,8 +2,10 @@
 // best-flight-game-20261219-1200. A chase-view seaplane flight game over a
 // sunset archipelago: 8 campaign mail missions (lantern rings, a lighthouse
 // photo hold, precision splashdowns on floating runways, storm cells), Free
-// Flight and a 10-ring Time Trial, with altitude / speed / heading HUD tapes,
-// a lit instrument panel, fuel, hull, wind and stall discipline.
+// Flight and a 10-ring Time Trial, a hangar of 3 seaplanes with real stat
+// trade-offs, rolling weather fronts (gusts, rain, lightning, turbulence)
+// with an HUD forecast, an archipelago campaign map, altitude / speed /
+// heading HUD tapes, a lit instrument panel, fuel, hull, wind and stall.
 // The game is this directory's game/ folder: plain static files a desktop
 // browser loads offline (game/index.html and its ES modules, no library, no
 // network). This program copies game/ and screenshots/ to /output and writes
@@ -25,7 +27,7 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 // LANTERN SKIES identity line, printed on every pack so the log names the game.
-const GAME_IDENTITY = 'LANTERN SKIES — Archipelago Air Mail (best-flight-game-20261219-1200)';
+const GAME_IDENTITY = 'LANTERN SKIES v2 — Archipelago Air Mail: 3-plane hangar, weather fronts, campaign map (best-flight-game-20261219-1200)';
 console.log(`Packing ${GAME_IDENTITY}: game/ + screenshots/ -> ${out}`);
 
 mkdirSync(out, { recursive: true });
