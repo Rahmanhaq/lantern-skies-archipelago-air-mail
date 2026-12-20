@@ -44,7 +44,7 @@ function startFlight(mode, missionIndex = selectedMission) {
   screen = SCREEN.PLAY;
   const what = mode === 'campaign' ? `${state.mission.title}: ${state.mission.brief}`
     : mode === 'trial' ? 'Time Trial: fly the 10 lantern rings as fast as you can.'
-    : mode === 'race' ? '🏁 Rival Race: 10 rings against Sinta, Bimo and Rara — first home wins the Lantern Cup!'
+    : mode === 'festival' ? '🎆 Festival Night: light all 12 lantern barges before the parade — chain them for combo score!'
     : 'Free Flight: explore the archipelago, collect drifting lanterns.';
   state.message = what; state.messageT = 6;
   announce(what);
@@ -65,7 +65,7 @@ function awardBadges(extra = []) {
 
 function handleEvents(events) {
   for (const e of events) {
-    if (e.type === 'ring') audio.ring();
+    if (e.type === 'ring' || e.type === 'barge') audio.ring();
     if (e.type === 'lantern') audio.lantern();
     if (e.type === 'photo') audio.photo();
     if (e.type === 'landed') {
@@ -82,7 +82,7 @@ function handleEvents(events) {
         save.unlocked = Math.min(MISSIONS.length - 1, Math.max(save.unlocked, state.missionIndex + 1));
       }
       if (state.mode === 'trial' && (!save.bestTrial || state.timeS < save.bestTrial)) save.bestTrial = Math.round(state.timeS);
-      if (state.mode === 'race') save.bestRacePlace = Math.min(save.bestRacePlace || 4, state.racePlace || 4);
+      if (state.mode === 'festival' && (!save.bestFestival || state.timeS < save.bestFestival)) save.bestFestival = Math.round(state.timeS);
       persist(); awardBadges();
       screen = SCREEN.WIN;
       announce(`Delivery complete. ${state.stars} stars, score ${state.score}.`);
@@ -141,7 +141,7 @@ const input = createInput(canvas, (action) => {
       if (code === 'Digit1') startFlight('campaign', selectedMission);
       if (code === 'Digit2') startFlight('free');
       if (code === 'Digit3') startFlight('trial');
-      if (code === 'Digit4') startFlight('race');
+      if (code === 'Digit4') startFlight('festival');
       if (code === 'KeyQ' || code === 'KeyE') {
         const done = Object.keys(save.stars).length;
         const open = PLANES.filter((pl) => planeUnlocked(pl, done));

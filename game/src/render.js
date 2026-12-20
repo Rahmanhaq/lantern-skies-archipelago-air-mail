@@ -321,6 +321,70 @@ function drawBoatsAndLanterns(ctx, state, cam, t) {
   }
 }
 
+// Festival lantern barges: moored hull, lantern tower, beacon column on the
+// next barge, fireworks bursting over the ones already lit.
+function drawBarges(ctx, state, cam, t) {
+  if (state.mode !== 'festival') return;
+  const sorted = state.objectives.map((b, i) => ({ b, i, d: Math.hypot(state.x - b.x, state.y - b.y) }))
+    .sort((a, z) => z.d - a.d);
+  for (const { b, i } of sorted) {
+    const p = cam.project(b.x, b.y, 0);
+    if (!p || p.fwd > 6800) continue;
+    const w = clamp(p.scale * 340, 10, 340);
+    const isNext = i === state.objectiveIndex && !b.done;
+    if (isNext) { // beacon column of light to fly through
+      const top = cam.project(b.x, b.y, 720);
+      if (top) {
+        const grad = ctx.createLinearGradient(0, top.y, 0, p.y);
+        grad.addColorStop(0, 'rgba(255,215,106,0)');
+        grad.addColorStop(1, 'rgba(255,183,71,0.38)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(p.x - w * 0.30, top.y, w * 0.60, p.y - top.y);
+      }
+    }
+    ctx.fillStyle = '#4a2c20'; // hull
+    ctx.beginPath(); ctx.moveTo(p.x - w / 2, p.y); ctx.lineTo(p.x + w / 2, p.y);
+    ctx.lineTo(p.x + w * 0.36, p.y + w * 0.13); ctx.lineTo(p.x - w * 0.36, p.y + w * 0.13); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#2c1a12'; ctx.lineWidth = Math.max(1, w * 0.012); ctx.stroke();
+    // lantern tower: stacked glowing paper lanterns
+    const rows = 5;
+    for (let r = 0; r < rows; r += 1) {
+      const ty = p.y - w * (0.10 + r * 0.13);
+      const tw = w * (0.34 - r * 0.045);
+      for (let k = -1; k <= 1; k += 1) {
+        const lx = p.x + k * tw * 0.62, ls = clamp(w * 0.075, 2, 26);
+        ctx.save();
+        ctx.shadowColor = b.done || isNext ? b.color : 'rgba(255,183,71,0.4)';
+        ctx.shadowBlur = b.done ? 18 : isNext ? 14 : 5;
+        ctx.beginPath(); ctx.ellipse(lx, ty, ls * 0.74, ls, 0, 0, 6.29);
+        ctx.fillStyle = b.done ? b.color : isNext ? '#ffd76a' : 'rgba(255,183,71,0.55)';
+        ctx.fill(); ctx.restore();
+      }
+    }
+    if (w > 70) text(ctx, b.done ? `🎆 ${b.name} ✓` : isNext ? `▼ BARGE ${i + 1} · ${b.name}` : `${i + 1} · ${b.name}`,
+      p.x, p.y - w * 0.82, clamp(w * 0.085, 13, 27), b.done ? '#8fe07a' : isNext ? GOLD : INK, 'center');
+  }
+  // fireworks over lit barges
+  for (const f of state.fireworks || []) {
+    const age = state.timeS - f.t0;
+    if (age < 0 || age > 3.2) continue;
+    const p = cam.project(f.x, f.y, f.altM + age * 60);
+    if (!p) continue;
+    const R = clamp(p.scale * 680, 18, 380) * Math.min(1, age * 1.6);
+    ctx.save(); ctx.globalAlpha = Math.max(0, 1 - age / 3.2);
+    for (let k = 0; k < 26; k += 1) {
+      const a = (k / 26) * Math.PI * 2 + f.x * 0.001;
+      const rr = R * (0.55 + 0.45 * Math.sin(k * 2.7));
+      ctx.strokeStyle = k % 3 ? f.color : '#fff3d6'; ctx.lineWidth = 3.6; ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(p.x + Math.cos(a) * rr * 0.55, p.y + Math.sin(a) * rr * 0.55 + age * 22);
+      ctx.lineTo(p.x + Math.cos(a) * rr, p.y + Math.sin(a) * rr + age * 30);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
 // Rival seaplanes in the world: same airframe language as the player's plane
 // (wing, floats, prop disc, nav lights) at projected scale, with a name tag
 // and live race position so the chase reads at a glance.
@@ -629,6 +693,12 @@ function drawMinimap(ctx, state, x, y, size) {
     ctx.beginPath(); ctx.arc(ax, ay, 8, 0, 6.29); ctx.stroke();
     text(ctx, '◎', ax, ay, 15, '#ff6b9d', 'center');
   }
+  if (state.mode === 'festival') for (const b of state.objectives) {
+    const [bx, by] = map(b.x, b.y);
+    ctx.beginPath(); ctx.arc(bx, by, 4.6, 0, 6.29);
+    ctx.fillStyle = b.done ? '#8fe07a' : b.color; ctx.fill();
+    ctx.strokeStyle = '#fff3d6'; ctx.lineWidth = 1.2; ctx.stroke();
+  }
   for (const r of state.rivals || []) {
     const [rx2, ry2] = map(r.x, r.y);
     ctx.beginPath(); ctx.arc(rx2, ry2, 5.5, 0, 6.29);
@@ -655,11 +725,12 @@ function drawHud(ctx, state, W, H, t, save) {
   panel(ctx, 14, 14, 352, 118, 14);
   const title = state.mode === 'campaign' ? state.mission.title
     : state.mode === 'trial' ? 'TIME TRIAL · LANTERN COURSE'
-    : state.mode === 'race' ? '🏁 RIVAL RACE · LANTERN CUP' : 'FREE FLIGHT · ARCHIPELAGO';
+    : state.mode === 'festival' ? '🎆 FESTIVAL NIGHT · LANTERN BARGES' : 'FREE FLIGHT · ARCHIPELAGO';
   text(ctx, `🏮 ${title}`, 28, 38, 19, GOLD, 'left');
   let objectiveLine = state.status === 'complete' ? 'Delivery complete — the lanterns are lit.' : 'Explore the archipelago — land anywhere to refuel.';
   if (o?.kind === 'ring') objectiveLine = `Fly through lantern ring ${state.objectiveIndex + 1} of ${state.objectives.length}`;
   if (o?.kind === 'land') objectiveLine = `Land on ${anchor.label.replace('LAND · ', '')}${o.precision ? ' — centre zone!' : ''}`;
+  if (o?.kind === 'barge') objectiveLine = `Fly low through the beacon: barge ${state.objectiveIndex + 1} of 12 · ${o.name}`;
   if (o?.kind === 'photo') objectiveLine = `Photo ${islandById(o.islandId).name}: ${Math.round(o.altMinM * M_TO_FT)}–${Math.round(o.altMaxM * M_TO_FT)} ft, hold 3 s`;
   if (state.mode === 'campaign') text(ctx, `Cargo: ${state.mission.cargo}`, 28, 62, 14.5, 'rgba(255,243,214,0.85)', 'left', 600);
   text(ctx, objectiveLine, 28, state.mode === 'campaign' ? 86 : 70, 16.5, '#ffffff', 'left');
@@ -685,7 +756,20 @@ function drawHud(ctx, state, W, H, t, save) {
   text(ctx, `✈ ${state.plane.name} · next: ${WEATHER[state.weather.next].icon} ${WEATHER[state.weather.next].name} · 🏮×${state.lanternsCollected}`,
     W - 28, 110, 13.5, 'rgba(122,224,211,0.95)', 'right', 600);
   drawMinimap(ctx, state, W - 196, 158, 182);
-  // Lantern Cup live standings, under the mission card
+  // Festival combo card, under the mission card
+  if (state.mode === 'festival') {
+    panel(ctx, 14, 142, 252, 108, 14);
+    text(ctx, '🎆 FESTIVAL BARGES', 28, 164, 15.5, GOLD, 'left');
+    text(ctx, `${state.festivalLit} / 12 LIT`, 28, 194, 24, '#ffffff', 'left');
+    const comboLeft = Math.max(0, 50 - (state.timeS - state.lastLitT));
+    text(ctx, state.combo > 0 ? `COMBO x${state.combo} · ${comboLeft.toFixed(0)}s to chain` : 'Light a barge to start a combo',
+      28, 222, 15.5, state.combo >= 3 ? '#ff6b9d' : INK, 'left', 600);
+    for (let i = 0; i < 12; i += 1) {
+      ctx.beginPath(); ctx.arc(36 + i * 18, 240, 6, 0, 6.29);
+      ctx.fillStyle = state.objectives[i]?.done ? '#8fe07a' : i === state.objectiveIndex ? GOLD : 'rgba(255,243,214,0.35)';
+      ctx.fill();
+    }
+  }
   if (state.mode === 'race') {
     const rows = raceStandings(state);
     panel(ctx, 14, 142, 252, 38 + rows.length * 31, 14);
@@ -700,7 +784,7 @@ function drawHud(ctx, state, W, H, t, save) {
     });
   }
   // speed + altitude tapes
-  drawTape(ctx, 14, state.mode === 'race' ? 318 : 210, 104, state.mode === 'race' ? 196 : 250,
+  drawTape(ctx, 14, state.mode === 'festival' ? 262 : 210, 104, state.mode === 'festival' ? 198 : 250,
     'SPD', state.speedKt, 'KNOTS', 20, state.stall ? '#ff4040' : GOLD);
   drawTape(ctx, W - 118, 352, 104, 250, 'ALT', state.altM * M_TO_FT, 'FEET', 500, GOLD);
   // vertical speed + throttle readout near the tapes
@@ -779,6 +863,7 @@ export function drawScene(ctx, state, W, H, t) {
   });
   items.sort((a, b) => b.d - a.d).forEach((it) => it.draw());
   drawBoatsAndLanterns(ctx, state, cam, t);
+  drawBarges(ctx, state, cam, t);
   drawRivals(ctx, state, cam, t);
   ctx.restore();
   drawSeaplane(ctx, state, W, H, t);
@@ -889,7 +974,7 @@ function drawTitle(ctx, state, W, H, t, save, hoverId) {
   drawCampaignMap(ctx, 432, 486, 800, 170, save);
   text(ctx, '←→/A D bank & turn · ↑↓ pitch · SHIFT/CTRL throttle · SPACE brake · mouse steers · P pause · H help · M mute',
     W / 2, 684, 17, '#ffffff', 'center', 600);
-  text(ctx, 'Enter = start selected mission · 1/2/3/4 = mode (4 = Rival Race) · Q/E = hangar plane',
+  text(ctx, 'Enter = start selected mission · 1/2/3/4 = mode (4 = Festival Night) · Q/E = hangar plane',
     W / 2, 712, 15, 'rgba(255,243,214,0.85)', 'center', 600);
 }
 
@@ -898,13 +983,11 @@ function drawEndPanel(ctx, state, W, H, won, hoverId) {
   ctx.fillRect(0, 0, W, H);
   panel(ctx, W / 2 - 430, 120, 860, 400, 22);
   if (won) {
-    text(ctx, state.mode === 'race'
-      ? (state.racePlace === 1 ? '🏆 LANTERN CUP CHAMPION!' : `🏁 LANTERN CUP — P${state.racePlace} OF 4`)
+    text(ctx, state.mode === 'festival' ? '🎆 FESTIVAL NIGHT COMPLETE! 🎆'
       : '🏮 DELIVERY COMPLETE! 🏮', W / 2, 182, 46, GOLD, 'center');
     text(ctx, '★'.repeat(state.stars) + '☆'.repeat(3 - state.stars), W / 2, 238, 52, GOLD, 'center');
     const what = state.mode === 'campaign' ? `${state.mission.title} — ${state.mission.cargo}, delivered.`
-      : state.mode === 'race' ? raceStandings(state)
-          .map((r) => `P${r.place} ${r.name}${r.finished ? ` ${fmtTime(r.finishTimeS)}` : ''}`).join(' · ')
+      : state.mode === 'festival' ? `All 12 lantern barges lit — best combo x${state.bestCombo}. The parade can begin!`
       : state.mode === 'trial' ? `Lantern course flown in ${fmtTime(state.timeS)}.` : 'Free flight complete.';
     text(ctx, what, W / 2, 288, 21, '#ffffff', 'center', 600);
   } else {
@@ -949,8 +1032,8 @@ function drawHelp(ctx, W, H) {
     ['', 'Badai Hauler (slow, tough). Stats change the flight.'],
     ['WEATHER', 'Fronts roll in: breeze, squall, storm — gusts, rain,'],
     ['', 'lightning and turbulence. The HUD forecasts the next.'],
-    ['RIVAL RACE', 'Mode 4: 10 rings vs Sinta, Bimo & Rara. Live'],
-    ['', 'standings on the HUD — first through ring 10 wins.'],
+    ['FESTIVAL', 'Mode 4: light 12 lantern barges by flying low'],
+    ['', 'through each beacon. Chain them for combo score.'],
   ];
   lines.forEach(([k, v], i) => {
     text(ctx, k, W / 2 - 420, 168 + i * 34, 18, GOLD, 'left');

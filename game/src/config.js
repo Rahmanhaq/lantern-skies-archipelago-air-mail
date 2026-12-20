@@ -144,7 +144,29 @@ export const BADGES = [
   { id: 'race-podium', name: 'Race Podium', hint: 'Finish top 3 in the Rival Race' },
   { id: 'race-win', name: 'Lantern Champion', hint: 'Win the Rival Race outright' },
   { id: 'photo-finish', name: 'Photo Finish', hint: 'Win the Rival Race by under 5 seconds' },
+  { id: 'festival-first', name: 'First Barge Lit', hint: 'Light a festival lantern barge' },
+  { id: 'festival-combo', name: 'Lantern Combo x5', hint: 'Chain 5 festival barges without the combo fading' },
+  { id: 'festival-master', name: 'Festival Master', hint: 'Light all 12 festival barges before the parade' },
 ];
+
+// Festival Night: twelve lantern barges moored around the archipelago. Fly
+// low through a barge's beacon column to light it; chain barges inside the
+// combo window to multiply the score. The parade starts when the clock ends.
+export const FESTIVAL_BARGES = [
+  { name: 'PASAR PARADE', x: 650, y: -1150, color: '#ffb347' },
+  { name: 'EAST GATE', x: 1650, y: -250, color: '#ff6b9d' },
+  { name: 'BLUE LIGHT', x: 2750, y: 350, color: '#7ae0d3' },
+  { name: 'TERRACE GLOW', x: 2150, y: 1950, color: '#ffd76a' },
+  { name: 'SAWAH STEPS', x: 3350, y: 2900, color: '#8fe07a' },
+  { name: 'VOLCANO WATCH', x: 950, y: 3350, color: '#ff8a5c' },
+  { name: 'CRATER EMBER', x: -950, y: 3650, color: '#ff6b6b' },
+  { name: 'LAMPION HARBOUR', x: -2150, y: 2150, color: '#ffb347' },
+  { name: 'WEST DRIFT', x: -2650, y: 650, color: '#c77dff' },
+  { name: 'STORM LANTERN', x: -2850, y: -1250, color: '#7ab8ff' },
+  { name: 'COFFEE MOON', x: 350, y: -2550, color: '#ffd76a' },
+  { name: 'FESTIVAL STAR', x: -700, y: -1000, color: '#ff6b9d' },
+];
+export const FESTIVAL_COMBO_WINDOW_S = 50;
 
 // The rival pilots of the Lantern Cup air race: each flies a hangar seaplane
 // at their own pace (kt) with their own line through the rings. Sinta is the
@@ -190,5 +212,5 @@ export const MODES = [
   { id: 'campaign', name: 'CAMPAIGN', blurb: '8 mail missions across the archipelago' },
   { id: 'free', name: 'FREE FLIGHT', blurb: 'No clock, no cargo — collect drifting lanterns' },
   { id: 'trial', name: 'TIME TRIAL', blurb: '10 lantern rings against your best time' },
-  { id: 'race', name: '🏁 RIVAL RACE', blurb: 'Lantern Cup: 10 rings vs Sinta, Bimo & Rara' },
+  { id: 'festival', name: '🎆 FESTIVAL NIGHT', blurb: 'Light 12 lantern barges, chain combos, beat the parade clock' },
 ];

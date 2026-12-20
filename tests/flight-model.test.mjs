@@ -2,7 +2,7 @@
 // whole missions through the real stepFlight() — no DOM, no rendering.
 // Run: node tests/flight-model.test.mjs
 import assert from 'node:assert';
-import { MISSIONS, BADGES, PLANES, MODES, RIVALS, planeUnlocked, runwayForIsland, islandById } from '../game/src/config.js';
+import { MISSIONS, BADGES, PLANES, MODES, RIVALS, FESTIVAL_BARGES, planeUnlocked, runwayForIsland, islandById } from '../game/src/config.js';
 import {
   createFlight, stepFlight, currentObjective, objectiveAnchor,
   headingDelta, clamp, DEG, groundHeightM, runwayUnder, weatherAt, badgesEarned, raceStandings,
@@ -91,12 +91,14 @@ function fly(state, seconds, pilot = autopilot) {
   return events;
 }
 
-check('8 campaign missions, 21 badges, 3 hangar planes, 4 modes, 3 rivals', () => {
+check('8 campaign missions, 24 badges, 3 hangar planes, 4 modes, 12 festival barges', () => {
   assert.equal(MISSIONS.length, 8);
-  assert.equal(BADGES.length, 21);
+  assert.equal(BADGES.length, 24);
   assert.equal(PLANES.length, 3);
   assert.equal(MODES.length, 4);
   assert.equal(RIVALS.length, 3);
+  assert.equal(FESTIVAL_BARGES.length, 12);
+  assert.ok(MODES.some((m) => m.id === 'festival'));
   const kinds = new Set(MISSIONS.flatMap((m) => m.objectives.map((o) => o.kind)));
   assert.deepEqual([...kinds].sort(), ['land', 'photo', 'ring']);
 });
@@ -270,6 +272,32 @@ check('RACE: a rival who finishes first beats a dawdling player; photo-finish ba
   assert.ok(badgesEarned(t, 0).includes('photo-finish'));
   t.raceMarginS = 9;
   assert.ok(!badgesEarned(t, 0).includes('photo-finish'));
+});
+
+check('FESTIVAL: autopilot lights all 12 barges with combos before the parade', () => {
+  const s = createFlight('festival', 0, 'layang');
+  assert.equal(s.objectives.length, 12);
+  const events = fly(s, 700);
+  assert.equal(s.status, 'complete', `status ${s.status}, lit ${s.festivalLit}, hull ${s.hull}`);
+  assert.equal(s.festivalLit, 12);
+  assert.ok(s.bestCombo >= 3, `best combo x${s.bestCombo}`);
+  assert.equal(events.filter((e) => e.type === 'barge').length, 12);
+  assert.ok(badgesEarned(s, 0).includes('festival-master'));
+  assert.ok(badgesEarned(s, 0).includes('festival-first'));
+  console.log(`   festival: ${s.timeS.toFixed(0)}s, score ${s.score}, best combo x${s.bestCombo}`);
+});
+
+check('FESTIVAL: combo fades when you dawdle; high pass does not light a barge', () => {
+  const s = createFlight('festival');
+  const b = s.objectives[0];
+  Object.assign(s, { x: b.x, y: b.y, altM: 900, headingDeg: 0, speedKt: 100 });
+  stepFlight(s, { roll: 0, pitch: 0, throttleDelta: 0, brake: false }, DT);
+  assert.equal(s.festivalLit, 0, 'too high: beacon not threaded');
+  s.altM = 400;
+  stepFlight(s, { roll: 0, pitch: 0, throttleDelta: 0, brake: false }, DT);
+  assert.equal(s.festivalLit, 1); assert.equal(s.combo, 1);
+  fly(s, 80, () => ({ roll: 0.85, pitch: 0.05, throttleDelta: 0, brake: false }));
+  assert.equal(s.combo, 0, 'combo faded after the window');
 });
 
 console.log(`\n${passed} flight-model checks passed`);

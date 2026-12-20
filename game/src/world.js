@@ -1,7 +1,7 @@
 // LANTERN SKIES flight model: one clear job — step the seaplane, the weather
 // and the mission objectives forward. Pure and DOM-free so the headless test
 // can fly whole missions with an autopilot (tests/flight-model.test.mjs).
-import { ISLANDS, RUNWAYS, MISSIONS, TRIAL_RINGS, STORM_CELLS, RIVALS, WORLD, WEATHER, WEATHER_ORDER, WEATHER_PHASE_S, islandById, runwayForIsland, planeById } from './config.js';
+import { ISLANDS, RUNWAYS, MISSIONS, TRIAL_RINGS, STORM_CELLS, RIVALS, FESTIVAL_BARGES, FESTIVAL_COMBO_WINDOW_S, WORLD, WEATHER, WEATHER_ORDER, WEATHER_PHASE_S, islandById, runwayForIsland, planeById } from './config.js';
 
 export const DEG = Math.PI / 180;
 export const KT_TO_MS = 0.514444;
@@ -71,7 +71,8 @@ export function createFlight(mode, missionIndex = 0, planeId = 'lampion') {
   const mission = mode === 'campaign' ? MISSIONS[clamp(missionIndex, 0, MISSIONS.length - 1)] : null;
   const start = mission ? mission.start : { x: 0, y: -1900, altM: 430, headingDeg: 14, speedKt: 98 };
   const objectives = mission ? mission.objectives.map((o) => ({ ...o, done: false, holdS: 0 }))
-    : (mode === 'trial' || mode === 'race') ? TRIAL_RINGS.map((o) => ({ ...o, done: false, holdS: 0 })) : [];
+    : (mode === 'trial' || mode === 'race') ? TRIAL_RINGS.map((o) => ({ ...o, done: false, holdS: 0 }))
+    : mode === 'festival' ? FESTIVAL_BARGES.map((b) => ({ kind: 'barge', ...b, altM: 380, done: false, holdS: 0 })) : [];
   // Rival Race: three AI pilots start abreast of the player and fly the same
   // 10-ring Lantern Cup course. Each steers for its next ring at its own pace.
   const rivals = mode === 'race' ? RIVALS.map((r, i) => ({
@@ -92,8 +93,9 @@ export function createFlight(mode, missionIndex = 0, planeId = 'lampion') {
     weather: weatherAt(mission ? (mission.weather || 'breeze') : 'breeze', 0),
     weatherAtComplete: null,
     objectives, objectiveIndex: 0, rivals, racePlace: null, raceMarginS: null,
+    festivalLit: 0, combo: 0, bestCombo: 0, lastLitT: -999, fireworks: [],
     lanterns: driftingLanterns(), lanternsCollected: 0,
-    timeS: 0, timeLimitS: mission ? mission.timeLimitS : mode === 'race' ? 480 : 0,
+    timeS: 0, timeLimitS: mission ? mission.timeLimitS : mode === 'race' || mode === 'festival' ? 480 : 0,
     score: 0, ringsFlown: 0, landings: 0, bestTouchdown: null,
     status: 'flying', // flying | landed | water | complete | crashed | timeout
     contactCooldownS: 0,
@@ -112,6 +114,7 @@ export function objectiveAnchor(state) {
   const o = currentObjective(state);
   if (!o) return null;
   if (o.kind === 'ring') return { x: o.x, y: o.y, altM: o.altM, label: 'LANTERN RING' };
+  if (o.kind === 'barge') return { x: o.x, y: o.y, altM: o.altM, label: `🎆 BARGE · ${o.name}` };
   if (o.kind === 'land') {
     const rw = runwayForIsland(o.islandId);
     return { x: rw.x, y: rw.y, altM: 0, label: `LAND · ${rw.name}` };
@@ -306,6 +309,21 @@ function stepObjectives(state, events, dt) {
       if (!currentObjective(state) && state.mode === 'trial') completeMission(state, events, 'Time Trial course complete');
       if (!currentObjective(state) && state.mode === 'race') completeMission(state, events, 'Lantern Cup finished');
     }
+  } else if (o.kind === 'barge') {
+    // Light the barge by flying low through its beacon column.
+    const d = Math.hypot(state.x - o.x, state.y - o.y);
+    if (d <= 320 && state.altM <= 720) {
+      o.done = true; state.objectiveIndex += 1; state.festivalLit += 1;
+      state.combo = (state.timeS - state.lastLitT <= FESTIVAL_COMBO_WINDOW_S) ? state.combo + 1 : 1;
+      state.bestCombo = Math.max(state.bestCombo, state.combo);
+      state.lastLitT = state.timeS;
+      const pts = 250 * Math.min(state.combo, 6);
+      state.score += pts;
+      state.fireworks.push({ x: o.x, y: o.y, altM: 300, t0: state.timeS, color: o.color });
+      state.message = `🎆 ${o.name} lit! Combo x${state.combo} (+${pts}) — ${state.festivalLit}/12 barges`;
+      events.push({ type: 'barge', name: o.name, combo: state.combo, lit: state.festivalLit });
+      if (!currentObjective(state)) completeMission(state, events, 'All 12 festival barges lit');
+    }
   } else if (o.kind === 'photo') {
     const isl = islandById(o.islandId);
     const d = Math.hypot(state.x - isl.x, state.y - isl.y);
@@ -445,6 +463,10 @@ export function stepFlight(state, input, dt) {
     }
   }
 
+  if (state.mode === 'festival') {
+    if (state.combo > 0 && state.timeS - state.lastLitT > FESTIVAL_COMBO_WINDOW_S) state.combo = 0;
+    state.fireworks = state.fireworks.filter((f) => state.timeS - f.t0 < 3.2);
+  }
   if (state.mode === 'race') stepRivals(state, events, dt);
   if (!onSurface) {
     stepObjectives(state, events, dt);
@@ -482,5 +504,8 @@ export function badgesEarned(state, campaignDone) {
   if (state.mode === 'race' && state.status === 'complete' && state.racePlace === 1) got.push('race-win');
   if (state.mode === 'race' && state.status === 'complete' && state.racePlace === 1
     && state.raceMarginS != null && state.raceMarginS < 5) got.push('photo-finish');
+  if (state.festivalLit >= 1) got.push('festival-first');
+  if (state.bestCombo >= 5) got.push('festival-combo');
+  if (state.mode === 'festival' && state.status === 'complete') got.push('festival-master');
   return got;
 }
